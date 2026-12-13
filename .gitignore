@@ -1,0 +1,20 @@
+node_modules/
+.next/
+dist/
+.env*
+!.env.example
+data/
+uploads/
+/backups/
+*.sqlite*
+*.db*
+*.tsbuildinfo
+next-env.d.ts
+coverage/
+.DS_Store
+.agents/
+.codex/
+tests/results/
+
+# Paket distribusi lokal; jangan masukkan arsip ke build context atau arsip baru.
+/artifacts/

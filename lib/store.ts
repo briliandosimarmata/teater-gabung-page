@@ -1,0 +1,11 @@
+import {database} from './database.ts';
+import {repository} from './repository.ts';
+import type {Collection} from './types.ts';
+export {database};
+const repo=()=>repository(database());
+export const getSettings=()=>repo().getSettings();
+export const listEntries=(c:Collection,p=false)=>repo().listEntries(c,p);
+export const publicContent=()=>repo().publicContent();
+export const findWork=(slug:string)=>repo().findWork(slug);
+export const listMedia=()=>repo().listMedia();
+export const exportContent=()=>repo().exportContent();

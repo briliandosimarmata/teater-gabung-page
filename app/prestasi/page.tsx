@@ -1,0 +1,3 @@
+import {publicContent} from '@/lib/store';import {SiteHeader} from '@/components/site-header';import {SiteFooter} from '@/components/site-footer';import {AchievementList} from '@/components/achievement-list';
+export const dynamic='force-dynamic';export const metadata={title:'Prestasi'};
+export default async function Awards(){const d=await publicContent();return <><SiteHeader settings={d.settings}/><main className="section container archive-page" id="main-content"><div className="eyebrow">Apresiasi</div><h1>Prestasi & pencapaian</h1><p className="page-intro">Setiap pencapaian menyimpan cerita tentang latihan, keberanian, dan kebersamaan.</p><AchievementList items={d.achievements} detail/></main><SiteFooter settings={d.settings}/></>;}
