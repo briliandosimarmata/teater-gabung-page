@@ -64,6 +64,9 @@ try{
  const draft={...sample,title:'Draf privat uji',slug:'draf-privat-uji',status:'draft'};
  const invalidEntry=await (await expect('/api/admin/works',400,'POST',{data:{...draft,slug:'Slug Tidak Valid',title:''}})).json();
  assert.equal(invalidEntry.code,'VALIDATION_ERROR');assert.ok(invalidEntry.fieldErrors.slug);assert.deepEqual(invalidEntry.fieldErrors.title,['Kolom ini wajib diisi.']);
+ const oversizedAlbum=await (await expect('/api/admin/works',400,'POST',{data:{...sample,images:Array(51).fill('invalid')}})).json();
+ assert.equal(oversizedAlbum.code,'VALIDATION_ERROR');
+ assert.deepEqual(oversizedAlbum.fieldErrors.images,['Maksimal 50 berkas.']);
  const duplicate=await (await expect('/api/admin/works',409,'POST',{data:sample})).json();assert.equal(duplicate.code,'SLUG_CONFLICT');assert.ok(duplicate.fieldErrors.slug);
  const created=await (await expect('/api/admin/works',201,'POST',{data:draft})).json();
  await expect('/karya/'+draft.slug,404);await expect('/admin/preview/'+created.id,200);

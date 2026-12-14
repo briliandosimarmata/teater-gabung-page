@@ -9,3 +9,7 @@ ignoredOptionalDependencies:
   - "@types/better-sqlite3"
 overrides:
   "eslint>cross-spawn": "7.1.2"
+  "flat-cache>flatted": "3.6.1"
+  "@eslint/eslintrc>js-yaml": "4.3.3"
+  "drizzle-kit>esbuild": "0.28.2"
+  "@esbuild-kit/core-utils>esbuild": "0.28.2"

@@ -54,7 +54,7 @@ const manifestSchema = z
         assets: z.number().int().nonnegative(),
       })
       .strict(),
-    files: z.record(fileSchema),
+    files: z.record(z.string(), fileSchema),
   })
   .strict();
 export type ArchiveContent = z.infer<typeof exportSchema>;
