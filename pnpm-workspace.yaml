@@ -7,3 +7,5 @@ allowBuilds:
 ignoredOptionalDependencies:
   - better-sqlite3
   - "@types/better-sqlite3"
+overrides:
+  "eslint>cross-spawn": "7.1.2"
