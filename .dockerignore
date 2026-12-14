@@ -20,3 +20,8 @@ tests/results
 
 # Paket distribusi lokal; jangan masukkan arsip ke build context atau arsip baru.
 artifacts
+
+# Masukkan hanya migrasi bernomor ke build context.
+**/*.sql
+!db/mysql/[0-9][0-9][0-9][0-9]_*.sql
+!drizzle/[0-9][0-9][0-9][0-9]_*.sql

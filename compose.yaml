@@ -1,7 +1,7 @@
-name: teater-gabung-vps
+name: teater-gabung-mysql
 services:
   app:
-    image: ${APP_IMAGE:-teater-gabung-vps:local}
+    image: ${APP_IMAGE:-teater-gabung-mysql:local}
     build: .
     init: true
     restart: unless-stopped
@@ -13,6 +13,15 @@ services:
       SITE_URL: ${SITE_URL:?Isi SITE_URL di .env}
       ALLOW_HTTP_LOCAL: ${ALLOW_HTTP_LOCAL:-false}
       TRUST_PROXY: ${TRUST_PROXY:-nginx}
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_NAME: ${DB_NAME:-teater}
+      DB_USER: ${DB_USER:-teater}
+      DB_PASSWORD: ${DB_PASSWORD:?Isi DB_PASSWORD di .env}
+      DB_SSL: ${DB_SSL:-false}
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - '127.0.0.1:${HOST_PORT:-3100}:3000'
     volumes:
@@ -27,5 +36,21 @@ services:
       options:
         max-size: '10m'
         max-file: '3'
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:-teater}
+      MARIADB_USER: ${DB_USER:-teater}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?Isi DB_PASSWORD di .env}
+      MARIADB_RANDOM_ROOT_PASSWORD: '1'
+    volumes:
+      - teater_mysql:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+      interval: 5s
+      timeout: 5s
+      retries: 20
 volumes:
+  teater_mysql:
   teater_data:

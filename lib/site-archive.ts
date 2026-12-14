@@ -19,8 +19,8 @@ import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import yazl from "yazl";
 import yauzl from "yauzl";
-import { backup } from "./backup.ts";
-import { openDatabase, type Sqlite } from "./database.ts";
+import { copySnapshotMedia } from "./backup.ts";
+import { CommitOutcomeUnknown, type Database, type DbConnection } from "./database.ts";
 import { repository } from "./repository.ts";
 import { exportSchema } from "./importer.ts";
 import { mediaReferences, MEDIA_KEY, mediaPath } from "./media.ts";
@@ -179,52 +179,40 @@ function validateContent(
     if (!assets.has("assets" + url))
       throw new Error("Aset lokal tidak tersedia: " + url);
 }
-export function currentCounts(db: Sqlite) {
-  const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+export async function currentCounts(db: DbConnection) {
+  const n = async (sql: string) => (await db.one<{n:number}>(sql))!.n;
   return {
-    works: n("SELECT count(*) n FROM entries WHERE collection='works'"),
-    achievements: n(
-      "SELECT count(*) n FROM entries WHERE collection='achievements'",
-    ),
-    media: n("SELECT count(*) n FROM media"),
+    works: await n("SELECT count(*) n FROM entries WHERE collection='works'"),
+    achievements: await n("SELECT count(*) n FROM entries WHERE collection='achievements'"),
+    media: await n("SELECT count(*) n FROM media"),
   };
 }
 export async function createArchive(
-  db: Sqlite,
+  db: Database,
   uploads: string,
   directory: string,
   origin: string,
   publicRoot = path.resolve("public"),
-  snapshotReady?: () => void,
+  snapshotReady?: () => Promise<unknown>,
 ) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await diskSpace(directory, ARCHIVE_LIMITS.reserve);
   const snapshot = path.join(directory, "snapshot-" + randomUUID());
   try {
-    await backup(db, uploads, snapshot);
-    snapshotReady?.();
-    const snap = openDatabase(path.join(snapshot, "teater.sqlite"));
-    let data: ArchiveContent;
-    try {
+    const data = await db.transaction(async tx => {
       // Bound the source before materializing repository arrays or JSON strings.
-      const storedBytes = snap
-        .prepare(
-          "SELECT coalesce(sum(length(CAST(data AS BLOB))),0) n FROM (SELECT data FROM entries UNION ALL SELECT data FROM settings)",
-        )
-        .get() as { n: number };
-      if (storedBytes.n > ARCHIVE_LIMITS.json)
-        throw new Error("Konten JSON melampaui batas 32 MB.");
-      const mediaCount = snap.prepare("SELECT count(*) n FROM media").get() as {
-        n: number;
-      };
-      if (mediaCount.n + 2 > ARCHIVE_LIMITS.files)
-        throw new Error("Jumlah file melampaui batas.");
-      data = exportSchema.parse(
-        canonicalMedia(repository(snap).exportContent(), [origin]),
-      );
-    } finally {
-      snap.close();
-    }
+      const stored = await tx.one<{n:string}>("SELECT COALESCE(SUM(OCTET_LENGTH(data)),0) n FROM (SELECT data FROM entries UNION ALL SELECT data FROM settings) AS content_rows");
+      if (Number(stored?.n) > ARCHIVE_LIMITS.json) throw new Error("Konten JSON melampaui batas 32 MB.");
+      const count = await tx.one<{n:number}>("SELECT count(*) n FROM media");
+      if (Number(count?.n) + 2 > ARCHIVE_LIMITS.files) throw new Error("Jumlah file melampaui batas.");
+      const exported = exportSchema.parse(canonicalMedia(await repository(tx).exportContent(), [origin]));
+      const mediaBytes = exported.media.reduce((total, item) => total + item.size, 0);
+      if (mediaBytes > ARCHIVE_LIMITS.expanded) throw new Error("Isi cadangan melampaui 2 GB.");
+      await diskSpace(directory, mediaBytes);
+      await copySnapshotMedia(uploads, snapshot, exported.media);
+      return exported;
+    }, 'cms');
+    await snapshotReady?.();
     const assets = await builtinAssets(publicRoot);
     const files: Record<string, { size: number; sha256: string }> = {};
     const sources = new Map<string, string>(assets);
@@ -472,13 +460,13 @@ export async function extractArchive(
   }
 }
 export async function applyArchive(
-  db: Sqlite,
+  db: Database,
   uploads: string,
   data: ArchiveContent,
   stage: string,
   expectedRevision: string,
   origin: string,
-  commitHook?: () => void,
+  commitHook?: (tx: DbConnection) => Promise<void>,
 ) {
   const installed: string[] = [];
   const mapping = new Map<string, string>();
@@ -522,15 +510,17 @@ export async function applyArchive(
       canonicalMedia(data, [origin], mapping),
     );
     for (const m of rewritten.media) m.id = mapping.get(m.id) ?? m.id;
-    db.transaction(() => {
-      if (contentRevision(db) !== expectedRevision)
+    await db.transaction(async tx => {
+      if (await contentRevision(tx) !== expectedRevision)
         throw new CMSStateError(
           409,
           "Konten berubah setelah peninjauan. Tinjau ulang cadangan.",
           "VERSION_CONFLICT",
         );
-      db.exec("DELETE FROM entries; DELETE FROM media; DELETE FROM settings;");
-      db.prepare("INSERT INTO settings VALUES (?,?,?,?)").run(
+      await tx.run("DELETE FROM entries");
+      await tx.run("DELETE FROM media");
+      await tx.run("DELETE FROM settings");
+      await tx.run("INSERT INTO settings VALUES (?,?,?,?)",
         "main",
         JSON.stringify(rewritten.settings.data),
         rewritten.settings.version,
@@ -542,7 +532,7 @@ export async function applyArchive(
       ] as const)
         for (const row of rows) {
           const { id, version, updatedAt, ...content } = row;
-          db.prepare("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?)").run(
+          await tx.run("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?)",
             id,
             collection,
             "slug" in row ? row.slug : null,
@@ -554,24 +544,23 @@ export async function applyArchive(
           );
         }
       for (const m of rewritten.media)
-        db.prepare("INSERT INTO media VALUES (?,?,?,?,?)").run(
+        await tx.run("INSERT INTO media VALUES (?,?,?,?,?)",
           m.id,
           m.name,
           m.mime,
           m.size,
           m.createdAt,
         );
-      db.prepare("UPDATE app_meta SET value=? WHERE key='cms_generation'").run(
+      await tx.run("UPDATE app_meta SET value=? WHERE `key`='cms_generation'",
         randomUUID().replaceAll("-", ""),
       );
-      db.prepare(
-        "INSERT INTO app_meta VALUES ('seed_completed',?) ON CONFLICT(key) DO NOTHING",
-      ).run(new Date().toISOString());
-      commitHook?.();
-    }).immediate();
+      await tx.run("INSERT INTO app_meta VALUES ('seed_completed',?) ON DUPLICATE KEY UPDATE value=app_meta.value", new Date().toISOString());
+      await commitHook?.(tx);
+    }, 'cms');
     // Old media are retained, never remove files after a successful content replacement.
   } catch (e) {
-    for (const file of installed) await rm(file, { force: true });
+    if (!(e instanceof CommitOutcomeUnknown))
+      for (const file of installed) await rm(file, { force: true });
     throw e;
   }
 }

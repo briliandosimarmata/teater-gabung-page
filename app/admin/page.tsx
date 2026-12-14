@@ -24,16 +24,15 @@ export default async function AdminPage({
     throw e;
   }
   const initialSection = (await searchParams).bagian;
-  const db = database();
-  const repo = repository(db);
-  const snapshot = db
-    .transaction(() => ({
-      generation: cmsGeneration(db),
-      settings: repo.getSettings(),
-      works: repo.listEntries("works") as Work[],
-      achievements: repo.listEntries("achievements") as Achievement[],
-      media: repo.listMedia(),
-    }))
-    .deferred();
+  const snapshot = await database().transaction(async tx => {
+    const repo = repository(tx);
+    return {
+      generation: await cmsGeneration(tx),
+      settings: await repo.getSettings(),
+      works: await repo.listEntries("works") as Work[],
+      achievements: await repo.listEntries("achievements") as Achievement[],
+      media: await repo.listMedia(),
+    };
+  });
   return <AdminCMS initialSection={initialSection} user={user} {...snapshot} />;
 }

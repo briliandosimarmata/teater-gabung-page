@@ -18,3 +18,8 @@ tests/results/
 
 # Paket distribusi lokal; jangan masukkan arsip ke build context atau arsip baru.
 /artifacts/
+
+# Simpan hanya migrasi bernomor. Dump SQL operator disimpan di luar Git.
+*.sql
+!/db/mysql/[0-9][0-9][0-9][0-9]_*.sql
+!/drizzle/[0-9][0-9][0-9][0-9]_*.sql

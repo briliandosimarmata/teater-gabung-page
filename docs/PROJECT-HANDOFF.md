@@ -1,12 +1,14 @@
 # Serah terima proyek — Teater Gabung Page
 
-Salinan untuk repositori Git lokal, 13 Desember 2026. Root proyek berada di:
+Source ini memakai MySQL/MariaDB. Untuk menyiapkan environment baru, ikuti [panduan Hostinger](DEPLOY-HOSTINGER.md) atau [panduan VPS](DEPLOY-VPS.md).
+
+Root proyek lokal berada di direktori berikut.
 
 ```text
 /Users/briliandosimarmata/Documents/Code/teater-gabung-page
 ```
 
-Buka folder ini sebagai workspace Codex/Claude/editor. Semua perintah development dan Docker dijalankan dari root ini. Source awal sebelumnya berada pada subfolder `vps/` di proyek Cloudflare; subfolder tersebut sudah dipindahkan, bukan menjadi salinan aktif kedua. Source Cloudflare lama tetap berada di `~/Documents/teater-gabung-cloudflare` dan tidak diedit atau diterbitkan ulang oleh pemisahan ini.
+Buka folder ini sebagai workspace Codex/Claude/editor. Jalankan perintah development dan Docker dari root ini. Source awal dipindahkan dari subfolder `vps/` di proyek Cloudflare pada 13 Desember 2026.
 
 ## Isi folder
 
@@ -17,14 +19,14 @@ Salinan ini berisi source, aset, konfigurasi contoh, dan dokumentasi. Paket dist
 | `README.md` | Teknologi, fitur, setup lokal dan startup staging |
 | `AGENTS.md`, `CLAUDE.md` | Instruksi pengembangan dan batas perubahan |
 | `app/`, `components/`, `hooks/`, `lib/` | App Router, UI final v2.0.1, CMS, autentikasi, penyimpanan dan operasi data |
-| `db/`, `drizzle/` | Skema Drizzle, adapter SQLite, migrasi awal dan migrasi admin/sesi |
+| `db/`, `drizzle/` | Skema dan migrasi aktif MySQL di `db/mysql/`, riwayat migrasi SQLite di `drizzle/` |
 | `public/`, `vendor/`, `licenses/` | Aset asli, CSS pendukung dan lisensi; font dibundel dari dependency Fontsource |
 | `Dockerfile`, `compose.yaml`, `.dockerignore` | Image standalone, satu instance, volume permanen dan healthcheck |
 | `.env.example`, `.nvmrc`, `.npmrc` | Contoh konfigurasi runtime dan ketentuan Node/pnpm |
 | `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` | Perintah proyek dan dependency terkunci |
 | `deploy/` | Contoh Nginx HTTPS, bootstrap ACME dan HTTP loopback |
-| `scripts/` | CLI migrasi/seed/admin/impor/backup/restore, entrypoint, healthcheck dan persiapan runtime |
-| `tests/` | Pengujian konten, password/sesi, SQLite, integrasi, container, serta fixture ekspor/media |
+| `scripts/` | CLI migrasi, seed, admin, impor dan backup, worker pemulihan, serta persiapan runtime |
+| `tests/` | Pengujian konten, password/sesi, MySQL/MariaDB, integrasi dan container, serta fixture ekspor/media |
 | `artifacts/teater-gabung-page-source.tar.gz` | Arsip bersih setelah pemindahan dan pembaruan dokumentasi |
 | `artifacts/teater-gabung-page-source.tar.gz.sha256` | Checksum arsip terbaru |
 | `artifacts/history/` | Arsip source VPS sebelum pemindahan, beserta checksum aslinya |
@@ -34,6 +36,7 @@ Salinan ini berisi source, aset, konfigurasi contoh, dan dokumentasi. Paket dist
 ## Peta dokumentasi
 
 - [Development](DEVELOPMENT.md): arsitektur, API, validasi, sesi, proxy dan konsistensi penyimpanan.
+- [Deployment Hostinger](DEPLOY-HOSTINGER.md): konfigurasi hPanel, impor SQL, media persisten dan akun CMS.
 - [Deployment VPS](DEPLOY-VPS.md): Ubuntu, Docker Compose, Nginx, HTTPS, SSH tunnel, impor, backup/restore, update dan rollback.
 - [Admin](ADMIN.md): login, pengelolaan konten, draf/terbit, preview, media dan ekspor.
 - [Testing](TESTING.md): cakupan, perintah dan hasil verifikasi saat implementasi awal.
@@ -45,21 +48,17 @@ Salinan ini berisi source, aset, konfigurasi contoh, dan dokumentasi. Paket dist
 
 ## Arsitektur dan identitas deployment
 
-Implementasi memakai Next.js App Router pada Node 24 LTS, React/TypeScript, SQLite better-sqlite3 dengan WAL, serta media filesystem di luar public/build. Login admin memakai password scrypt dan sesi server-side SQLite; tidak ada akun bawaan. Desain dan konten bawaan v2.0.1 dipertahankan.
+Next.js App Router berjalan pada Node 24 LTS dengan React/TypeScript, output standalone, dan desain v2.0.1. `mysql2` mengakses database MySQL/MariaDB. Login admin memakai password scrypt dan sesi server-side di database. Unggahan disimpan di filesystem.
 
-Nama folder baru **tidak mengubah** nama package, tag image, project Compose atau nama volume. Identitas yang sudah ditentukan tetap:
-
-- Package/project Compose: `teater-gabung-vps`.
-- Image contoh: `teater-gabung-vps:local`, dapat diatur lewat `APP_IMAGE`.
-- Volume default: `teater-gabung-vps_teater_data`.
-- Database container: `/data/teater.sqlite`, termasuk WAL/SHM pada volume yang sama.
-- Unggahan container: `/data/uploads`.
-- Port aplikasi container: `0.0.0.0:3000`; publikasi host hanya `127.0.0.1:3100` secara default.
-- Nginx berjalan di host Ubuntu, bukan container tambahan.
-
-Pemisahan source tidak membuat container, memindahkan volume runtime, mengubah resource Cloudflare, memasang Nginx atau melakukan deployment.
+- **Hostinger.** [www.teatergabung.com](https://www.teatergabung.com) memakai Web App Node.js dan MySQL hPanel. Host tanpa `www` mengarah ke `www`. `SITE_URL` mengikuti origin kanonis dan `DATA_DIR` menunjuk direktori absolut persisten di luar direktori rilis.
+- **Docker Compose.** Nama project `teater-gabung-mysql`, image default `teater-gabung-mysql:local`, dan volume `teater-gabung-mysql_teater_mysql` untuk MariaDB serta `teater-gabung-mysql_teater_data` untuk unggahan `/data/uploads`. Aplikasi menggunakan port 3000 di container dan `127.0.0.1:3100` pada host secara default. Nginx berjalan di host Ubuntu.
+- **Source.** Nama package di `package.json` adalah `teater-gabung-vps`. Dump database, media unggahan, konfigurasi aktual, dan arsip distribusi disimpan privat.
 
 ## Status verifikasi
+
+Pada 15 Desember 2026, healthcheck, halaman login admin, dan sampel media pada domain Hostinger utama merespons HTTP 200. API publik memuat 12 karya terbit dan 6 prestasi. Pengujian dari arsip source lulus untuk instalasi frozen, typecheck, 26 tes MariaDB, build, integrasi HTTP dan integrasi standalone. Lint mencatat 0 error dan 21 warning lama. Pengujian Docker untuk rilis MySQL masih tertunda karena Docker tidak tersedia di lingkungan review. Rincian cakupan ada di [Testing](TESTING.md).
+
+### Riwayat deployment SQLite
 
 **13 Desember 2026.** Rilis VPS `20261213-backup-v2` memperbaiki 404 cadangan CMS dan memperbarui Next.js ke 16.4.6. Unduhan ZIP melalui HTTPS lulus verifikasi checksum. Lihat [catatan deployment](DEPLOYMENT-TEATER-GABUNG.md) untuk snapshot, penyebab, dan hasil pengujian.
 
@@ -81,11 +80,8 @@ Pemindahan folder memverifikasi checksum seluruh 176 file source sebelum pembaru
 
 ## Konfigurasi dan data yang masih dibutuhkan
 
-- VPS aktual sudah dikonfigurasi; untuk environment baru buat `.env` sendiri dari `.env.example` dan isi origin kanonis, mode proxy, port serta tag image sesuai target.
-- Domain, sertifikat dan akun admin VPS sudah terpasang. Untuk pengujian environment lain tanpa domain, ikuti SSH tunnel HTTP loopback dengan konfigurasi eksplisit.
-- Pembuatan/reset admin tambahan tetap melalui CLI interaktif; jangan memasukkan password ke argumen, source, image atau log.
-- Ekspor CMS dan objek media deployment lama belum disediakan. Data aktual **belum dimigrasikan**. Staging memakai konten bawaan bila tidak melakukan impor.
-- Importer memerlukan JSON ekspor CMS dan direktori media dengan key asli. Gunakan dry-run dan target kosong; konflik tidak ditimpa diam-diam.
-- `node_modules`, build, `.env` aktual, database, unggahan runtime dan backup runtime tidak disertakan pada source ini.
+- Untuk environment baru, isi variabel database, origin kanonis dan lokasi media mengikuti panduan target.
+- Buat dan reset akun admin melalui CLI interaktif. Untuk hPanel, tersedia opsi impor SQL akun privat.
+- Gunakan ZIP dari CMS untuk memulihkan konten dan media. Untuk importer CLI, siapkan JSON ekspor dan direktori media dengan key asli. Jalankan dry-run sebelum menulis ke database target kosong.
 
-Untuk memulai, ikuti [README](../README.md). Untuk VPS, ikuti [DEPLOY-VPS.md](DEPLOY-VPS.md). Jangan menggunakan perintah deployment Cloudflare lama untuk proyek ini.
+Untuk setup lokal, ikuti [README](../README.md).

@@ -1,8 +1,8 @@
 # Ubuntu + Docker Compose + Nginx host
 
-Versi dev/staging mandiri, satu instance Node.js 24/Next.js, SQLite WAL dan media lokal. Jalankan semua perintah dari root **proyek `teater-gabung-page/`**. Jangan jalankan script deployment source lama. Panduan ini tidak menyentuh akun/resource Cloudflare, Site lama, atau konfigurasi layanan VPS lain. Pemasangan/reload host di bawah adalah tindakan manual operator, tidak dijalankan aplikasi.
+Versi dev/staging mandiri, satu instance Node.js 24/Next.js, MariaDB privat dan media lokal. Jalankan semua perintah dari root **proyek `teater-gabung-page/`**. Jangan jalankan script deployment source lama. Panduan ini tidak menyentuh akun/resource Cloudflare, Site lama, atau konfigurasi layanan VPS lain. Pemasangan/reload host di bawah adalah tindakan manual operator, tidak dijalankan aplikasi.
 
-Instalasi aktual pada `teater-gabung.briliando.dev` sudah memakai port host **3101**, sebab 3100 digunakan layanan lain. Path rilis, volume, konfigurasi, backup dan hasil verifikasi deployment tercatat di [DEPLOYMENT-TEATER-GABUNG.md](DEPLOYMENT-TEATER-GABUNG.md). Nilai contoh di bawah ditujukan untuk environment baru.
+Instalasi SQLite terdahulu pada `teater-gabung.briliando.dev` sudah memakai port host **3101**, sebab 3100 digunakan layanan lain. Path rilis, volume, konfigurasi, backup dan hasil verifikasi deployment tercatat di [DEPLOYMENT-TEATER-GABUNG.md](DEPLOYMENT-TEATER-GABUNG.md). Gunakan project Compose, tag image dan volume baru untuk MySQL. Pindahkan konten lama melalui ZIP CMS atau importer JSON/media sebelum mengalihkan domain.
 
 ## Persiapan Ubuntu
 
@@ -61,7 +61,7 @@ docker compose exec -it app node dist/cli.mjs admin-reset
 
 Entrypoint melakukan migrasi lalu seed idempotent sebelum server menerima request. Migrasi gagal menghentikan startup; restart policy `unless-stopped` tidak melewati kegagalan tersebut. Jangan menaikkan replika. Log ke stdout/stderr dengan rotasi Docker. Healthcheck tidak membuka informasi sensitif.
 
-Volume default project ini bernama `teater-gabung-vps_teater_data`; menyimpan DB `/data/teater.sqlite`, WAL/SHM dan `/data/uploads`. Tidak ada byte unggahan di public/build/image. Image berjalan UID/GID 1001:1001. Named volume baru mewarisi kepemilikan `/data` dari image. Untuk bind mount, buat direktori sendiri dan `chown 1001:1001` direktori aplikasi tersebut sebelum startup; jangan mengubah direktori layanan lain atau memakai chmod 777. Bila menggunakan volume lama dengan owner lain, hentikan app dan koreksi owner hanya volume tersebut melalui container pemeliharaan. Disk/volume harus lokal, bukan NFS.
+Volume `teater_data` menyimpan `/data/uploads`, dan `teater_mysql` menyimpan database MariaDB. Port MariaDB internal hanya tersedia pada network Compose. Isi DB_PASSWORD di .env sebelum startup; untuk instalasi MariaDB baru nilai itu juga membuat user aplikasi. Tidak ada byte unggahan di public/build/image. Image berjalan UID/GID 1001:1001. Named volume baru mewarisi kepemilikan `/data` dari image. Untuk bind mount, buat direktori sendiri dan `chown 1001:1001` direktori aplikasi tersebut sebelum startup; jangan mengubah direktori layanan lain atau memakai chmod 777. Bila menggunakan volume lama dengan owner lain, hentikan app dan koreksi owner hanya volume tersebut melalui container pemeliharaan. Disk/volume harus lokal, bukan NFS.
 
 ## Tanpa domain: SSH tunnel
 
@@ -128,44 +128,36 @@ pnpm content:import /path/content.json /path/media --dry-run
 pnpm content:import /path/content.json /path/media
 ```
 
-## Backup konsisten
+## Backup SQL dan media
 
 ```sh
+docker compose exec app mkdir -p /data/backups
 docker compose exec app node dist/cli.mjs backup /data/backups/20261019-before-update
 mkdir -p backups
 docker compose cp app:/data/backups/20261019-before-update ./backups/20261019-before-update
 ```
 
-Tujuan harus belum ada. CLI mengambil `BEGIN IMMEDIATE` pada koneksi writer, memakai **SQLite online backup API pada koneksi reader terpisah**, lalu menyalin seluruh media terdaftar saat penulisan ditahan. WAL committed ikut tercakup. Hanya file snapshot backup dinormalisasi ke journal DELETE dan diperiksa integritasnya agar portabel tanpa WAL/SHM, termasuk saat sumber restore dipasang read-only. Database aplikasi tetap WAL. Manifest SHA-256 mencakup DB dan media. Tidak sekadar menyalin SQLite aktif; WAL/SHM tidak perlu disalin manual. Backup gagal jika ada file terdaftar yang hilang. Untuk data besar, hentikan app dan jalankan container pemeliharaan dengan volume sama:
-
-```sh
-docker compose stop app
-docker compose run --rm app node dist/cli.mjs backup /data/backups/20261019-maintenance
-docker compose up -d
-```
-
-Simpan salinan backup ke lokasi lain, bukan hanya disk/volume VPS yang sama. Backup DB lengkap berisi hash password dan sesi; jaga aksesnya, gunakan transfer/penyimpanan terlindungi. Ekspor JSON metadata lama bukan backup byte media atau akun. ZIP baru pada menu Cadangkan & pulihkan menyertakan byte media dan pengaturan website, tetapi tetap tidak membawa akun, sesi, source atau konfigurasi hosting. CLI tidak menimpa backup lama.
+Buat direktori induk backup terlebih dahulu di volume. Perintah backup mengambil snapshot SQL dan menyalin media terdaftar sambil memegang lock mutasi CMS. Hasilnya `teater.sql`, `uploads/` dan `manifest.json` dengan SHA-256. Dump menyertakan hash admin. Sesi dan percobaan login dimulai bersih saat pemulihan. Simpan backup privat di luar volume aplikasi dan gunakan direktori tujuan baru untuk setiap backup.
 
 ## Restore ke lingkungan sementara
 
-Restore hanya menerima direktori kosong (subdirektori uploads kosong dari image diperbolehkan), memverifikasi checksum dan integrity_check, memeriksa seluruh media terdaftar, lalu mencabut sesi login. Tidak menimpa DB aktif. Contoh berikut memakai **project/volume terpisah** dan port lain; sesuaikan absolute path backup:
+Gunakan project Compose baru, database kosong dan port host lain. Sesuaikan `BACKUP_DIR` dengan path absolut salinan privat. Sebelum mengimpor, cocokkan file dengan SHA-256 di `manifest.json`. Nilai HTTPS dan origin di bawah diganti hanya untuk pengujian tunnel.
 
 ```sh
-docker compose -p teater-gabung-restore run --rm -v /opt/teater-gabung-staging/backups:/backup:ro app node dist/cli.mjs restore /backup/20261019-before-update /data
-docker compose -p teater-gabung-restore run -d --name teater-gabung-restore-review --publish 127.0.0.1:3200:3000 -e SITE_URL=http://localhost:3200 -e ALLOW_HTTP_LOCAL=true -e TRUST_PROXY=none app
+export HOST_PORT=3200 SITE_URL=http://localhost:3200 ALLOW_HTTP_LOCAL=true TRUST_PROXY=none
+docker compose -p teater-mysql-review up -d --wait db
+docker compose -p teater-mysql-review exec -T db sh -c 'export MYSQL_PWD="$MARIADB_PASSWORD"; exec mariadb -u "$MARIADB_USER" "$MARIADB_DATABASE"' < "$BACKUP_DIR/teater.sql"
+docker compose -p teater-mysql-review run --rm --no-deps --user 0:0 \
+  -v "$BACKUP_DIR/uploads:/mnt/restore:ro" app sh -c 'cp -R /mnt/restore/. /data/uploads/ && chown -R 1001:1001 /data/uploads'
+docker compose -p teater-mysql-review up -d --wait app
 curl --fail http://127.0.0.1:3200/api/health
-docker logs --tail=100 teater-gabung-restore-review
 ```
 
-Tunnel port 3200 dan periksa login (password akun dari backup), konten, file, semua jenis detail dan preview. Hentikan hanya container review dengan `docker stop teater-gabung-restore-review`. Volume restore tetap ada untuk pemeriksaan; jangan menghapus volume utama.
-
-Bind mount backup harus dapat dibaca UID/GID aplikasi 1001:1001. Bila backup host disimpan privat oleh root, gunakan salinan dari volume sumber yang dimount read-only seperti contoh pada catatan deployment aktual, atau siapkan salinan pemulihan dengan ownership 1001 dan mode 700/600. Jangan membuka akses backup dengan chmod 777.
-
-Pemulihan staging sebenarnya: hentikan aplikasi, ambil backup kondisi terakhir bila masih mungkin, verifikasi backup pada environment sementara, lalu arahkan **mount volume aplikasi ini** ke volume hasil restore yang sudah diperiksa atau lakukan restore pada volume baru. Pertahankan volume lama untuk rollback investigasi. Ganti hanya volume app ini di Compose dan recreate app. Jangan menyalin DB aktif atau mencampur DB dari satu backup dengan media backup lain. Jalankan migrasi sesuai image yang dipilih; schema lebih baru mungkin tidak cocok dengan image lama.
+Periksa login, karya, preview dan file melalui tunnel. Setelah diperiksa, hentikan project review dengan `docker compose -p teater-mysql-review down` dan pertahankan volumenya. Untuk pemulihan sebenarnya, alihkan aplikasi ke pasangan database dan volume media yang sudah diperiksa. Pertahankan backup dan database lama untuk rollback. Selalu gunakan SQL dan media dari snapshot yang sama.
 
 ## Update dan rollback
 
-Gunakan tag image unik dan project/volume yang sama. Sebelum update, backup konsisten dan simpan image lama dengan tag yang tidak ditimpa. Perbarui source dan `.env` APP_IMAGE ke tag rilis baru, lalu:
+Gunakan tag image unik dan project/volume yang sama. Sebelum update, buat backup konsisten dan simpan image lama dengan tag yang tidak ditimpa. Perbarui source dan `.env` APP_IMAGE ke tag rilis baru, lalu:
 
 ```sh
 docker compose config --quiet

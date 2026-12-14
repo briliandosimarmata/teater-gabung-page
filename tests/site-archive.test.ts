@@ -14,8 +14,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import yazl from "yazl";
-import { openDatabase, migrate } from "../lib/database.ts";
-import { repository } from "../lib/repository.ts";
+import { testDatabase } from "./mysql-fixture.ts";
+import { repository, seed } from "../lib/repository.ts";
 import { uploadMedia } from "../lib/media.ts";
 import {
   applyArchive,
@@ -35,35 +35,30 @@ const png = await readFile(
 );
 test("website ZIP: byte-complete, drafts/unused, collision, rollback, revision and stale tabs", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "teater-archive-"));
-  const db = openDatabase(path.join(dir, "teater.sqlite"));
-  migrate(db);
+  const {db,close}=await testDatabase();
   const repo = repository(db);
-  repo.initialize();
+  await seed(db);
   const uploads = path.join(dir, "uploads");
   try {
-    db.prepare("INSERT INTO admins VALUES (?,?,?,?)").run(
-      "private-admin",
+    await db.run("INSERT INTO admins VALUES (?,?,?,?)", "private-admin",
       "private-login",
       "PRIVATE_PASSWORD_HASH",
       new Date().toISOString(),
     );
-    db.prepare("INSERT INTO sessions VALUES (?,?,?,?)").run(
-      "private-token",
+    await db.run("INSERT INTO sessions VALUES (?,?,?,?)", "private-token",
       "private-admin",
       Date.now() + 100000,
       Date.now(),
     );
-    const image = uploadMedia(db, uploads, png, "asli.png");
-    uploadMedia(db, uploads, Buffer.from("%PDF-1.4\n%%EOF"), "unused.pdf");
-    const settings = repo.getSettings();
-    db.prepare("UPDATE settings SET data=? WHERE id=?").run(
-      JSON.stringify({ ...settings.data, heroImage: origin + image.url }),
+    const image = await uploadMedia(db, uploads, png, "asli.png");
+    await uploadMedia(db, uploads, Buffer.from("%PDF-1.4\n%%EOF"), "unused.pdf");
+    const settings = (await repo.getSettings());
+    await db.run("UPDATE settings SET data=? WHERE id=?", JSON.stringify({ ...settings.data, heroImage: origin + image.url }),
       "main",
     );
-    const work = repo.listEntries("works")[0];
+    const work = (await repo.listEntries("works"))[0];
     const content = { ...work, status: "draft", cover: image.url };
-    db.prepare("UPDATE entries SET data=?,status='draft' WHERE id=?").run(
-      JSON.stringify(content),
+    await db.run("UPDATE entries SET data=?,status='draft' WHERE id=?", JSON.stringify(content),
       work.id,
     );
     const backupDir = path.join(dir, "zip");
@@ -92,20 +87,20 @@ test("website ZIP: byte-complete, drafts/unused, collision, rollback, revision a
     );
     assert.equal(parsed.data.settings.data.heroImage, image.url);
     assert.deepEqual(await readFile(path.join(stage, "media", image.id)), png);
-    const oldGeneration = cmsGeneration(db);
+    const oldGeneration = await cmsGeneration(db);
     await writeFile(
       path.join(uploads, image.id),
       Buffer.concat([png, Buffer.from("different bytes")]),
     );
     const beforeFiles = await readdir(uploads);
-    const revision = contentRevision(db);
+    const revision = await contentRevision(db);
     await assert.rejects(
       applyArchive(db, uploads, parsed.data, stage, revision, origin, () => {
         throw new Error("fail before commit");
       }),
       /fail before commit/,
     );
-    assert.equal(cmsGeneration(db), oldGeneration);
+    assert.equal(await cmsGeneration(db), oldGeneration);
     assert.deepEqual(await readdir(uploads), beforeFiles);
     await assert.rejects(
       applyArchive(db, uploads, parsed.data, stage, "0".repeat(64), origin),
@@ -113,32 +108,32 @@ test("website ZIP: byte-complete, drafts/unused, collision, rollback, revision a
     );
     assert.deepEqual(await readdir(uploads), beforeFiles);
     await applyArchive(db, uploads, parsed.data, stage, revision, origin);
-    assert.notEqual(cmsGeneration(db), oldGeneration);
-    assert.throws(() => assertCMSWrite(db, oldGeneration), /dipulihkan/);
-    assert.throws(() => assertCMSWrite(db, null));
-    assertCMSWrite(db, cmsGeneration(db));
+    assert.notEqual(await cmsGeneration(db), oldGeneration);
+    await assert.rejects(assertCMSWrite(db, oldGeneration), /dipulihkan/);
+    await assert.rejects(assertCMSWrite(db, null));
+    await assertCMSWrite(db, await cmsGeneration(db));
     assert.equal(
-      (db.prepare("SELECT count(*) n FROM admins").get() as { n: number }).n,
+      (await db.one("SELECT count(*) n FROM admins") as { n: number }).n,
       1,
     );
     assert.equal(
-      (db.prepare("SELECT count(*) n FROM sessions").get() as { n: number }).n,
+      (await db.one("SELECT count(*) n FROM sessions") as { n: number }).n,
       1,
     );
-    const restored = repo.listMedia().find((m) => m.name === "asli.png")!;
+    const restored = (await repo.listMedia()).find((m) => m.name === "asli.png")!;
     assert.notEqual(restored.id, image.id);
-    assert.equal(repo.getSettings().data.heroImage, restored.url);
+    assert.equal((await repo.getSettings()).data.heroImage, restored.url);
     assert.deepEqual(await readFile(path.join(uploads, restored.id)), png);
     assert.equal(
       (await readFile(path.join(uploads, image.id))).length,
       png.length + 15,
     );
-    db.prepare("INSERT INTO app_meta VALUES ('cms_maintenance','test')").run();
-    assert.throws(() => assertCMSWrite(db, cmsGeneration(db)), /diproses/);
-    db.prepare("DELETE FROM app_meta WHERE key='cms_maintenance'").run();
+    await db.run("INSERT INTO app_meta VALUES ('cms_maintenance','test')");
+    await assert.rejects(assertCMSWrite(db, await cmsGeneration(db)), /diproses/);
+    await db.run("DELETE FROM app_meta WHERE `key`='cms_maintenance'");
     await assert.rejects(diskSpace(dir, Number.MAX_SAFE_INTEGER), /Ruang/);
   } finally {
-    db.close();
+    await close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -195,14 +190,13 @@ test("ZIP validation rejects unknown, duplicate, symlink, bombs, corrupt manifes
       );
     }
     // A valid archive with modified staged bytes cannot be extracted after manifest hashes are retained.
-    const db = openDatabase(path.join(dir, "db.sqlite"));
-    migrate(db);
-    repository(db).initialize();
+    const {db,close}=await testDatabase();
+    await seed(db);
     await mkdir(path.join(dir, "uploads"));
-    uploadMedia(db, path.join(dir, "uploads"), png, "valid.png");
+    await uploadMedia(db, path.join(dir, "uploads"), png, "valid.png");
     const arc = path.join(dir, "arc");
     await createArchive(db, path.join(dir, "uploads"), arc, origin);
-    db.close();
+    await close();
     const staged = path.join(dir, "good");
     const parsed = await extractArchive(
       path.join(arc, "website.zip"),
@@ -278,13 +272,12 @@ test("ZIP validation rejects unknown, duplicate, symlink, bombs, corrupt manifes
 });
 test("ZIP streaming accepts multiple media totalling over 10 MiB", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "teater-large-"));
-  const db = openDatabase(path.join(dir, "teater.sqlite"));
+  const {db,close}=await testDatabase();
   try {
-    migrate(db);
-    repository(db).initialize();
+    await seed(db);
     const uploads = path.join(dir, "uploads");
     for (let i = 0; i < 2; i++)
-      uploadMedia(
+      await uploadMedia(
         db,
         uploads,
         Buffer.concat([png, randomBytes(6 * 1024 ** 2)]),
@@ -302,15 +295,15 @@ test("ZIP streaming accepts multiple media totalling over 10 MiB", async () => {
     );
     assert.equal(data.data.media.length, 2);
   } finally {
-    db.close();
+    await close();
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test('oversize logical content aborts backup before materializing export arrays',async()=>{
- const dir=await mkdtemp(path.join(tmpdir(),'teater-json-limit-'));const db=openDatabase(path.join(dir,'teater.sqlite'));
- try{migrate(db);const repo=repository(db);repo.initialize();const example=repo.listEntries('works')[0];const insert=db.prepare('INSERT INTO entries VALUES (?,?,?,?,?,?,?,?)');
- db.transaction(()=>{for(let i=0;i<340;i++){const slug='large-'+i;insert.run(slug,'works',slug,JSON.stringify({...example,slug,body:'x'.repeat(100000)}),'draft',0,1,new Date().toISOString());}}).immediate();
- await mkdir(path.join(dir,'uploads'));await assert.rejects(createArchive(db,path.join(dir,'uploads'),path.join(dir,'archive'),origin),/32 MB/);assert.deepEqual(await readdir(path.join(dir,'archive')),[]);assert.equal(repo.listEntries('works').length,346);
- }finally{db.close();await rm(dir,{recursive:true,force:true});}
+ const dir=await mkdtemp(path.join(tmpdir(),'teater-json-limit-'));const {db,close}=await testDatabase();
+ try{const repo=repository(db);await seed(db);const example=(await repo.listEntries('works'))[0];const insert = 'INSERT INTO entries VALUES (?,?,?,?,?,?,?,?)';
+ await db.transaction(async tx=>{for(let i=0;i<340;i++){const slug='large-'+i;await tx.run(insert,slug,'works',slug,JSON.stringify({...example,slug,body:'x'.repeat(100000)}),'draft',0,1,new Date().toISOString());}});
+ await mkdir(path.join(dir,'uploads'));await assert.rejects(createArchive(db,path.join(dir,'uploads'),path.join(dir,'archive'),origin),/32 MB/);assert.deepEqual(await readdir(path.join(dir,'archive')),[]);assert.equal((await repo.listEntries('works')).length,346);
+ }finally{await close();await rm(dir,{recursive:true,force:true});}
 });

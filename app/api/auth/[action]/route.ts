@@ -13,7 +13,7 @@ export async function POST(request:Request,{params}:{params:Promise<{action:stri
    const body=z.object({login:loginName,password:z.string().min(1).max(256)}).strict().parse(await readJson(request));
    token=(await login(database(),body.login,body.password,clientIP(request.headers,c.proxy),sessionToken(request.headers,c.secure))).token;
   }else if(action==='logout'){
-   await readBounded(request,1024);revokeSession(database(),sessionToken(request.headers,c.secure));
+   await readBounded(request,1024);await revokeSession(database(),sessionToken(request.headers,c.secure));
   }else throw new HttpError(404,'Endpoint tidak ditemukan.');
   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':cookieHeader(token,c.secure,action==='logout'?0:undefined)}});
  }catch(e){

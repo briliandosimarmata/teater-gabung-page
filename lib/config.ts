@@ -10,5 +10,5 @@ export function config() {
  if(!['none','nginx'].includes(proxy))throw new Error('TRUST_PROXY harus none atau nginx.');
  const dataDir=path.resolve(process.env.DATA_DIR||'./data');
  for(const dir of ['public','.next','dist'])if(dataDir===path.resolve(dir)||dataDir.startsWith(path.resolve(dir)+path.sep))throw new Error('DATA_DIR harus di luar public dan build.');
- return {origin,secure:url.protocol==='https:',proxy,dataDir,database:path.join(dataDir,'teater.sqlite'),uploads:path.join(dataDir,'uploads')};
+ return {origin,secure:url.protocol==='https:',proxy,dataDir,uploads:path.join(dataDir,'uploads')};
 }

@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import path from "node:path";
 import { randomUUID } from "node:crypto";
-import Database from "better-sqlite3";
 export async function runTransferQA({
   base,
   origin,
-  data,
+  db,
   cookie,
   generation,
   request,
@@ -66,8 +64,7 @@ export async function runTransferQA({
   const bytes = Buffer.from(await download.arrayBuffer());
   assert.equal(bytes.readUInt32LE(), 0x04034b50);
   // Another genuine session cannot inspect or download the owner's private archives.
-  const db = new Database(path.join(data, "teater.sqlite"));
-  db.prepare("INSERT INTO app_meta VALUES ('cms_maintenance','qa')").run();
+  await db.run("INSERT INTO app_meta VALUES ('cms_maintenance','qa')");
   assert.equal(
     (
       await request("/api/admin/settings", "PUT", {
@@ -81,19 +78,17 @@ export async function runTransferQA({
     (await request("/api/admin/media/" + uploaded.id, "DELETE")).status,
     423,
   );
-  db.prepare("DELETE FROM app_meta WHERE key='cms_maintenance'").run();
-  const admin = db.prepare("SELECT * FROM admins LIMIT 1").get();
+  await db.run("DELETE FROM app_meta WHERE `key`='cms_maintenance'");
+  const admin = await db.one("SELECT * FROM admins LIMIT 1");
   const other = randomUUID();
-  db.prepare("INSERT INTO admins VALUES (?,?,?,?)").run(
-    other,
+  await db.run("INSERT INTO admins VALUES (?,?,?,?)", other,
     "second-admin",
     admin.password_hash,
     new Date().toISOString(),
   );
   const { createHash, randomBytes } = await import("node:crypto");
   const token = randomBytes(32).toString("base64url");
-  db.prepare("INSERT INTO sessions VALUES (?,?,?,?)").run(
-    createHash("sha256").update(token).digest("hex"),
+  await db.run("INSERT INTO sessions VALUES (?,?,?,?)", createHash("sha256").update(token).digest("hex"),
     other,
     Date.now() + 600000,
     Date.now(),
@@ -175,11 +170,9 @@ export async function runTransferQA({
     409,
   );
   assert.equal((await request("/api/admin/me")).status, 200);
-  db.prepare("UPDATE site_transfers SET expires_at=0 WHERE id=?").run(
-    backup.id,
+  await db.run("UPDATE site_transfers SET expires_at=0 WHERE id=?", backup.id,
   );
   assert.equal((await request(backup.downloadUrl)).status, 410);
-  db.close();
   console.log(
     "PASS: async ZIP backup/restore, safety backup, owner isolation, canonical origin, expiry, revision review, session preserved and stale-tab guard",
   );

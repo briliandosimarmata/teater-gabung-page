@@ -3,13 +3,17 @@ import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,rmSync,readFileSync,cpSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {randomBytes,randomUUID,scryptSync} from 'node:crypto';
+import {randomBytes} from 'node:crypto';
 import net from 'node:net';
-import Database from 'better-sqlite3';
+import {testDatabase} from './mysql-fixture.ts';
+import {createAdmin} from '../lib/sessions.ts';
+const databaseFixture=await testDatabase(false);
+const {db}=databaseFixture;
+const testDatabases=[databaseFixture];
 const root=process.cwd();const data=mkdtempSync(path.join(tmpdir(),'teater-runtime-'));
 const serverPort=await new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});
 const origin=`http://localhost:${serverPort}`;const base=`http://127.0.0.1:${serverPort}`;
-const env={...process.env,DATA_DIR:data,SITE_URL:origin,ALLOW_HTTP_LOCAL:'true',TRUST_PROXY:'none',NODE_ENV:'production',NEXT_TELEMETRY_DISABLED:'1'};
+const env={...process.env,...databaseFixture.env,DATA_DIR:data,SITE_URL:origin,ALLOW_HTTP_LOCAL:'true',TRUST_PROXY:'none',NODE_ENV:'production',NEXT_TELEMETRY_DISABLED:'1'};
 let server;let logs='';
 const cli=(...args)=>{const r=spawnSync(process.execPath,['dist/cli.mjs',...args],{cwd:root,env,encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout;};
 let cookie='';let generation='';
@@ -21,8 +25,7 @@ async function request(url,method='GET',body,options={}){
 async function expect(url,status,method='GET',body,options){const r=await request(url,method,body,options);assert.equal(r.status,status,`${method} ${url}: ${await r.clone().text()}`);return r;}
 try{
  cli('migrate');cli('seed');
- const password=randomBytes(24).toString('base64url');const salt=randomBytes(16);const hash=scryptSync(password,salt,64,{N:32768,r:8,p:3,maxmem:64*1024*1024});
- const db=new Database(path.join(data,'teater.sqlite'));db.prepare('INSERT INTO admins VALUES (?,?,?,?)').run(randomUUID(),'integration',`scrypt$32768$8$3$${salt.toString('hex')}$${hash.toString('hex')}`,new Date().toISOString());db.close();
+ const password=randomBytes(24).toString('base64url');await createAdmin(db,'integration',password);
  if(process.env.TEST_STANDALONE==='true'){
   cpSync('public','.next/standalone/public',{recursive:true});cpSync('.next/static','.next/standalone/.next/static',{recursive:true});
   server=spawn(process.execPath,['.next/standalone/server.js'],{env:{...env,HOSTNAME:'127.0.0.1',PORT:String(serverPort)},cwd:root,stdio:['ignore','pipe','pipe']});
@@ -88,15 +91,20 @@ try{
  const exported=await (await expect('/api/admin/export',200)).json();assert.equal(exported.media.length,2);assert.equal(exported.settings.data.tagline,changed.tagline);
  const exportFile=path.join(data,'export.json');const {writeFileSync}=await import('node:fs');writeFileSync(exportFile,JSON.stringify(exported));
  const importedDir=path.join(data,'imported');
- const runImport=(args)=>{const result=spawnSync(process.execPath,['dist/cli.mjs',...args],{env:{...env,DATA_DIR:importedDir},encoding:'utf8'});assert.equal(result.status,0,result.stderr);};
+ const imported=await testDatabase(false);testDatabases.push(imported);
+ const runImport=(args)=>{const result=spawnSync(process.execPath,['dist/cli.mjs',...args],{env:{...env,...imported.env,DATA_DIR:importedDir},encoding:'utf8'});assert.equal(result.status,0,result.stderr);};
  runImport(['migrate']);runImport(['import',exportFile,path.join(data,'uploads'),'--dry-run']);runImport(['import',exportFile,path.join(data,'uploads')]);runImport(['seed']);
- const copy=new Database(path.join(importedDir,'teater.sqlite'));assert.equal(copy.prepare('SELECT count(*) n FROM media').get().n,2);copy.close();
- const backupDir=path.join(data,'backup');cli('backup',backupDir);cli('restore',backupDir,path.join(data,'restored'));
+ assert.equal((await imported.db.one('SELECT count(*) n FROM media')).n,2);
+ const backupDir=path.join(data,'backup');cli('backup',backupDir);
+ const restored=await testDatabase(false);testDatabases.push(restored);
+ await restored.importGeneratedSql(readFileSync(path.join(backupDir,'teater.sql'),'utf8'));
+ assert.equal((await restored.db.one('SELECT count(*) n FROM media')).n,2);
+ assert.deepEqual(readFileSync(path.join(backupDir,'uploads',media.id)),png);
  await expect('/api/admin/works/'+created.id+'?version='+updated.version,200,'DELETE');await expect('/api/admin/media/'+media.id,200,'DELETE');await expect(media.url,404);await expect('/api/admin/media/'+document.id,200,'DELETE');
- const {runTransferQA}=await import('./transfers.mjs');generation=await runTransferQA({base,origin,data,cookie,generation,request});
+ const {runTransferQA}=await import('./transfers.mjs');generation=await runTransferQA({base,origin,db,cookie,generation,request});
  await expect('/api/auth/logout',200,'POST');await expect('/api/admin/me',401);await expect('/admin/preview/sample-story',307);
  // Seed never repopulates a deleted entry after reopening the database.
- const final=new Database(path.join(data,'teater.sqlite'));final.prepare('DELETE FROM entries WHERE id=?').run('sample-story');final.close();cli('seed');
+ await db.run('DELETE FROM entries WHERE id=?','sample-story');cli('seed');
  assert.ok(!(await (await expect('/api/content',200)).json()).works.some(w=>w.id==='sample-story'));
  console.log('PASS: SSR, auth/session, CMS, drafts, CSRF, conflicts, media, export/import, seed, backup/restore');
 }catch(e){
@@ -104,5 +112,6 @@ try{
  console.error(e);process.exitCode=1;
 }finally{
  if(server){server.kill('SIGTERM');await new Promise(r=>{if(server.exitCode!==null)return r();const timer=setTimeout(()=>server.kill('SIGKILL'),5000);server.once('exit',()=>{clearTimeout(timer);r();});});}
+ await Promise.all(testDatabases.map(fixture=>fixture.close()));
  rmSync(data,{recursive:true,force:true});
 }

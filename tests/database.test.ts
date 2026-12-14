@@ -1,60 +1,103 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,readFileSync,writeFileSync,readdirSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {openDatabase,migrate} from '../lib/database.ts';
-import {repository} from '../lib/repository.ts';
-import {uploadMedia,deleteMedia,validateReferences} from '../lib/media.ts';
-import {importContent} from '../lib/importer.ts';
-import {backup,restore} from '../lib/backup.ts';
-const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aYfoAAAAASUVORK5CYII=','base64');
-function fixture(){const dir=mkdtempSync(path.join(tmpdir(),'teater-unit-'));const db=openDatabase(path.join(dir,'teater.sqlite'));migrate(db);return {dir,db,uploads:path.join(dir,'uploads'),dispose(){db.close();rmSync(dir,{recursive:true,force:true});}};}
-test('migrasi tercatat, seed sekali, draf tersembunyi, restart tidak mengembalikan contoh',async()=>{
- const f=fixture();try{const r=repository(f.db);assert.equal(r.initialize(),true);assert.equal(r.initialize(),false);migrate(f.db);assert.equal((await r.publicContent()).works.length,6);
- f.db.prepare("UPDATE entries SET status='draft' WHERE id='sample-poem'").run();assert.equal((await r.listEntries('works',true)).length,5);assert.equal(await r.findWork('yang-tinggal-setelah-riuh'),null);
- f.db.prepare('DELETE FROM entries').run();assert.equal(r.initialize(),false);assert.equal((await r.publicContent()).works.length,0);
- assert.equal(f.db.pragma('journal_mode',{simple:true}),'wal');
- assert.equal((f.db.prepare('SELECT count(*) n FROM vps_migrations').get() as {n:number}).n,3);
- }finally{f.dispose();}
+import { migrate } from '../lib/database.ts';
+import { repository, seed } from '../lib/repository.ts';
+import { uploadMedia, deleteMedia, validateReferences } from '../lib/media.ts';
+import { importContent } from '../lib/importer.ts';
+import { adminInsertSql, backup, dumpSql } from '../lib/backup.ts';
+import { createAdmin, hashPassword, login } from '../lib/sessions.ts';
+import { testDatabase } from './mysql-fixture.ts';
+const mediaSource = path.resolve('tests/fixtures/media');
+const png = await readFile(path.join(mediaSource,'00000000-0000-4000-8000-000000000001.png'));
+
+async function fixture(t: TestContext) {
+ const f = await testDatabase();
+ t.after(f.close);
+ const dir = await mkdtemp(path.join(tmpdir(),'teater-unit-'));
+ t.after(() => rm(dir,{recursive:true,force:true}));
+ return { ...f, dir, uploads:path.join(dir,'uploads'), repo:repository(f.db) };
+}
+
+test('migrasi tercatat, seed sekali, dan draf tersembunyi',async t=>{
+ const {db,repo}=await fixture(t);
+ assert.equal(await seed(db),true);assert.equal(await seed(db),false);await migrate(db);
+ assert.equal((await repo.publicContent()).works.length,6);
+ await db.run("UPDATE entries SET status='draft' WHERE id='sample-poem'");
+ assert.equal((await repo.listEntries('works',true)).length,5);
+ assert.equal(await repo.findWork('yang-tinggal-setelah-riuh'),null);
+ await db.run('DELETE FROM entries');assert.equal(await seed(db),false);
+ assert.equal((await repo.publicContent()).works.length,0);
+ assert.equal((await db.one<{n:number}>('SELECT count(*) n FROM vps_migrations'))?.n,1);
 });
-test('versi dan slug unik mencegah penimpaan data',()=>{const f=fixture();try{repository(f.db).initialize();const update=f.db.prepare('UPDATE settings SET version=version+1 WHERE id=? AND version=?');assert.equal(update.run('main',1).changes,1);assert.equal(update.run('main',1).changes,0);assert.throws(()=>f.db.prepare("UPDATE entries SET slug='kursi-terakhir' WHERE id='sample-poem'").run());}finally{f.dispose();}});
-test('unggahan: validasi byte, traversal, referensi, dan kompensasi kegagalan DB',()=>{
- const f=fixture();try{
- repository(f.db).initialize();const media=uploadMedia(f.db,f.uploads,png,'foto.svg');assert.equal(media.mime,'image/png');assert.deepEqual(readFileSync(path.join(f.uploads,media.id)),png);
- assert.throws(()=>uploadMedia(f.db,f.uploads,Buffer.from('<svg/>'),'foto.png'));
- assert.throws(()=>uploadMedia(f.db,f.uploads,Buffer.alloc(10*1024*1024+1),'besar.png'));
- assert.throws(()=>deleteMedia(f.db,f.uploads,'../teater.sqlite'));
- assert.throws(()=>validateReferences(f.db,{cover:'/media/aaa.png'}));
- f.db.prepare('UPDATE settings SET data=? WHERE id=?').run(JSON.stringify({heroImage:media.url}),'main');assert.throws(()=>deleteMedia(f.db,f.uploads,media.id),/masih dipakai/);
- f.db.prepare('UPDATE settings SET data=? WHERE id=?').run('{}','main');deleteMedia(f.db,f.uploads,media.id);assert.equal(readdirSync(f.uploads).length,0);
- f.db.exec("CREATE TRIGGER fail_media BEFORE INSERT ON media BEGIN SELECT RAISE(ABORT,'test write failure'); END;");
- assert.throws(()=>uploadMedia(f.db,f.uploads,png,'file.png'));assert.equal(readdirSync(f.uploads).length,0);
- }finally{f.dispose();}
+
+test('versi dan slug unik mencegah penimpaan data',async t=>{
+ const {db}=await fixture(t);await seed(db);
+ const update='UPDATE settings SET version=version+1 WHERE id=? AND version=?';
+ const versions = await Promise.all([db.run(update,'main',1),db.run(update,'main',1)]);
+ assert.deepEqual(versions.sort(), [0,1]);
+ await assert.rejects(db.run("UPDATE entries SET slug='kursi-terakhir' WHERE id='sample-poem'"));
 });
-test('fixture format ekspor CMS lama: dry-run, metadata, konflik, rollback, seed tidak menimpa impor',async()=>{
- const f=fixture();try{
- const data=JSON.parse(readFileSync(new URL('./fixtures/cms-export.json',import.meta.url),'utf8'));
- const source=path.resolve('tests/fixtures/media');
- assert.equal(importContent(f.db,f.uploads,data,source,true).dryRun,true);assert.equal((await repository(f.db).listEntries('works')).length,0);
- const bad=structuredClone(data);bad.media[0].size++;assert.throws(()=>importContent(f.db,f.uploads,bad,source));
- f.db.exec("CREATE TRIGGER fail_import BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT,'test import failure'); END;");
- assert.throws(()=>importContent(f.db,f.uploads,data,source));assert.equal(readdirSync(f.uploads).length,0);assert.equal((f.db.prepare('SELECT count(*) n FROM media').get() as {n:number}).n,0);
- f.db.exec('DROP TRIGGER fail_import');
- importContent(f.db,f.uploads,data,source);const r=repository(f.db);assert.equal(r.initialize(),false);assert.equal((await r.getSettings()).version,data.settings.version);
- const work=(await r.listEntries('works')).find(w=>w.id===data.works[0].id)!;assert.equal(work.version,data.works[0].version);assert.equal(work.updatedAt,data.works[0].updatedAt);
- assert.equal(r.exportContent().settings.version,data.settings.version);
- assert.throws(()=>importContent(f.db,f.uploads,data,source),/konflik/);assert.equal((await r.listEntries('works')).length,6);
- }finally{f.dispose();}
+
+test('unggahan memeriksa byte, traversal, referensi, dan kegagalan DB',async t=>{
+ const {db,uploads}=await fixture(t);await seed(db);
+ const media=await uploadMedia(db,uploads,png,'foto.svg');
+ assert.equal(media.mime,'image/png');assert.deepEqual(await readFile(path.join(uploads,media.id)),png);
+ await assert.rejects(uploadMedia(db,uploads,Buffer.from('<svg/>'),'foto.png'));
+ await assert.rejects(uploadMedia(db,uploads,Buffer.alloc(10*1024*1024+1),'besar.png'));
+ await assert.rejects(deleteMedia(db,uploads,'../teater.sql'));
+ await assert.rejects(validateReferences(db,{cover:'/media/aaa.png'}));
+ await db.run('UPDATE settings SET data=? WHERE id=?',JSON.stringify({heroImage:media.url}),'main');
+ await assert.rejects(deleteMedia(db,uploads,media.id),/masih dipakai/);
+ await db.run('UPDATE settings SET data=? WHERE id=?','{}','main');
+ await deleteMedia(db,uploads,media.id);assert.deepEqual(await readdir(uploads),[]);
+ await db.pool.query("CREATE TRIGGER fail_media BEFORE INSERT ON media FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test write failure'");
+ await assert.rejects(uploadMedia(db,uploads,png,'file.png'));assert.deepEqual(await readdir(uploads),[]);
 });
-test('backup API menyertakan WAL dan media, restore memverifikasi hash serta menolak target aktif',async()=>{
- const f=fixture();const dest=f.dir+'-restored';try{
- repository(f.db).initialize();const item=uploadMedia(f.db,f.uploads,png,'test.png');
- f.db.prepare('UPDATE settings SET version=7 WHERE id=?').run('main');
- const archive=path.join(f.dir,'backup');await backup(f.db,f.uploads,archive);
- assert.deepEqual([...readFileSync(path.join(archive,'teater.sqlite')).subarray(18,20)],[1,1]);
- restore(archive,dest);
- const restored=openDatabase(path.join(dest,'teater.sqlite'));try{assert.equal((await repository(restored).getSettings()).version,7);assert.deepEqual(readFileSync(path.join(dest,'uploads',item.id)),png);}finally{restored.close();}
- assert.throws(()=>restore(archive,f.dir),/kosong/);writeFileSync(path.join(archive,'uploads',item.id),'rusak');assert.throws(()=>restore(archive,dest+'-bad'),/Checksum/);
- }finally{f.dispose();rmSync(dest,{recursive:true,force:true});}
+
+test('ekspor CMS lama mendukung dry-run, metadata, konflik, dan rollback',async t=>{
+ const {db,uploads,repo}=await fixture(t);
+ const data=JSON.parse(await readFile(new URL('./fixtures/cms-export.json',import.meta.url),'utf8'));
+ assert.equal((await importContent(db,uploads,data,mediaSource,true)).dryRun,true);
+ assert.equal((await repo.listEntries('works')).length,0);
+ const bad=structuredClone(data);bad.media[0].size++;
+ await assert.rejects(importContent(db,uploads,bad,mediaSource));
+ await db.pool.query("CREATE TRIGGER fail_import BEFORE INSERT ON entries FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test import failure'");
+ await assert.rejects(importContent(db,uploads,data,mediaSource));assert.deepEqual(await readdir(uploads),[]);
+ assert.equal((await db.one<{n:number}>('SELECT count(*) n FROM media'))?.n,0);
+ await db.pool.query('DROP TRIGGER fail_import');
+ await importContent(db,uploads,data,mediaSource);
+ assert.equal(await seed(db),false);assert.equal((await repo.getSettings()).version,data.settings.version);
+ const work=(await repo.listEntries('works')).find(w=>w.id===data.works[0].id)!;
+ assert.equal(work.version,data.works[0].version);assert.equal(work.updatedAt,data.works[0].updatedAt);
+ assert.equal((await repo.exportContent()).settings.version,data.settings.version);
+ await assert.rejects(importContent(db,uploads,data,mediaSource),/konflik/);
+ assert.equal((await repo.listEntries('works')).length,6);
+});
+
+test('SQL bootstrap tanpa admin, SQL admin terpisah, dan backup SQL dengan media',async t=>{
+ const {db,dir,uploads}=await fixture(t);await seed(db);
+ const item=await uploadMedia(db,uploads,png,'test.png');
+ const password='private-fixture-password';
+ await createAdmin(db,'source-admin',password);
+ await db.run('UPDATE settings SET version=7 WHERE id=?','main');
+ const initial=await testDatabase(false);t.after(initial.close);
+ await initial.importGeneratedSql(await dumpSql(db));await migrate(initial.db);
+ assert.equal(await seed(initial.db),false);
+ assert.equal((await initial.db.one<{n:number}>('SELECT count(*) n FROM admins'))?.n,0);
+ await initial.importGeneratedSql(adminInsertSql('offline-admin','offline-admin',await hashPassword(password)));
+ assert.ok((await login(initial.db,'offline-admin',password,'local')).token);
+ const archive=path.join(dir,'backup');await backup(db,uploads,archive);
+ const sql=await readFile(path.join(archive,'teater.sql'),'utf8');
+ const manifest=JSON.parse(await readFile(path.join(archive,'manifest.json'),'utf8'));
+ assert.equal(manifest.files['teater.sql'],createHash('sha256').update(sql).digest('hex'));
+ const restored=await testDatabase(false);t.after(restored.close);
+ await restored.importGeneratedSql(sql);await migrate(restored.db);
+ assert.equal((await repository(restored.db).getSettings()).version,7);
+ assert.equal((await repository(restored.db).listMedia())[0].id,item.id);
+ assert.deepEqual(await readFile(path.join(archive,'uploads',item.id)),png);
+ assert.ok((await login(restored.db,'source-admin',password,'local')).token);
 });

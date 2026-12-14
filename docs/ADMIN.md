@@ -69,4 +69,4 @@ Untuk restore: **Pilih ZIP website** → tunggu validasi → periksa tanggal dan
 
 Aktivitas menampilkan status proses, unduhan ZIP dan cadangan pengaman. Berkas privat tersedia 24 jam dan hanya dapat diunduh admin pembuatnya. Maksimum ZIP 1 GB, ekspansi 2 GB, 10.000 file; unggahan media tetap 10 MB/file. Jika sesi berakhir, masuk kembali untuk memeriksa aktivitas. Setelah aplikasi terhenti, pekerjaan yang belum selesai ditandai gagal; konten yang sudah tersimpan tetap tersedia.
 
-JSON metadata lama tetap dapat diekspor melalui API dan diimpor melalui CLI dengan direktori media asli; JSON tersebut tidak dapat digunakan sebagai ZIP restore lengkap. Backup fisik SQLite + media untuk operator, termasuk akun, tetap tersedia melalui [panduan VPS](DEPLOY-VPS.md).
+JSON metadata lama tetap dapat diekspor melalui API dan diimpor melalui CLI dengan direktori media asli; JSON tersebut tidak dapat digunakan sebagai ZIP restore lengkap. Backup SQL + media untuk operator, termasuk hash akun, tetap tersedia melalui [panduan VPS](DEPLOY-VPS.md).

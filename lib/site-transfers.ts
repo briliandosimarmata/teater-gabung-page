@@ -5,7 +5,7 @@ import { mkdir, rm, lstat } from "node:fs/promises";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { database, type Sqlite } from "./database.ts";
+import { database, type DbConnection } from "./database.ts";
 import { config } from "./config.ts";
 import { HttpError } from "./security.ts";
 import { assertCMSWrite, contentRevision, CMSStateError } from "./cms-state.ts";
@@ -28,12 +28,11 @@ export type TransferRow = {
   expires_at: number;
   active_slot: number | null;
 };
-type Runtime = { initialized: boolean; workers: Map<string, Worker> };
+type Runtime = { initialization?: Promise<void>; workers: Map<string, Worker> };
 const globalRuntime = globalThis as typeof globalThis & {
   teaterTransfers?: Runtime;
 };
-const runtime = (globalRuntime.teaterTransfers ??= {
-  initialized: false,
+const runtime: Runtime = (globalRuntime.teaterTransfers ??= {
   workers: new Map(),
 });
 export const transferRoot = () => path.join(config().dataDir, "transfers");
@@ -45,35 +44,31 @@ export const transferDir = (id: string) => {
 export async function initializeTransfers() {
   const db = database();
   await mkdir(transferRoot(), { recursive: true, mode: 0o700 });
-  if (!runtime.initialized) {
-    db.transaction(() => {
-      db.prepare(
-        "UPDATE site_transfers SET status='failed',message='Proses terhenti saat aplikasi dimulai ulang. Buat pekerjaan baru.',active_slot=NULL WHERE status IN ('queued','running','uploading')",
-      ).run();
-      db.prepare(
-        "UPDATE site_transfers SET safety_id=NULL WHERE safety_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM site_transfers safety WHERE safety.id=site_transfers.safety_id AND safety.status='ready')",
-      ).run();
-      db.prepare("DELETE FROM app_meta WHERE key='cms_maintenance'").run();
-    }).immediate();
-    runtime.initialized = true;
+  if (!runtime.initialization) {
+    runtime.initialization = db.transaction(async tx => {
+      await tx.run("UPDATE site_transfers SET status='failed',message='Proses terhenti saat aplikasi dimulai ulang. Buat pekerjaan baru.',active_slot=NULL WHERE status IN ('queued','running','uploading')");
+      await clearInvalidSafetyIds(tx);
+      await tx.run("DELETE FROM app_meta WHERE `key`='cms_maintenance'");
+    }, 'cms').catch(error => { runtime.initialization = undefined; throw error; });
   }
-  const expired = db
-    .prepare(
-      "SELECT id FROM site_transfers WHERE expires_at<? AND active_slot IS NULL AND status!=?",
-    )
-    .all(Date.now(), "expired") as { id: string }[];
+  await runtime.initialization;
+  const expired = await db.all<{id:string}>("SELECT id FROM site_transfers WHERE expires_at<? AND active_slot IS NULL AND status!=?", Date.now(), "expired");
   for (const job of expired) {
     await rm(transferDir(job.id), { recursive: true, force: true });
-    db.prepare(
-      "UPDATE site_transfers SET status='expired',message='Berkas kedaluwarsa. Buat cadangan atau unggah kembali.',summary=NULL WHERE id=?",
-    ).run(job.id);
+    await db.run("UPDATE site_transfers SET status='expired',message='Berkas kedaluwarsa. Buat cadangan atau unggah kembali.',summary=NULL WHERE id=?", job.id);
   }
 }
-export function ownedTransfer(db: Sqlite, id: string, adminId: string) {
+
+async function clearInvalidSafetyIds(tx: DbConnection, id: string | null = null) {
+  await tx.run(`UPDATE site_transfers AS job
+    LEFT JOIN site_transfers AS safety ON safety.id=job.safety_id AND safety.status='ready'
+    SET job.safety_id=NULL
+    WHERE job.safety_id IS NOT NULL AND safety.id IS NULL${id === null ? '' : ' AND job.id=?'}`, ...(id === null ? [] : [id]));
+}
+
+export async function ownedTransfer(db: DbConnection, id: string, adminId: string) {
   transferDir(id);
-  const row = db
-    .prepare("SELECT * FROM site_transfers WHERE id=? AND admin_id=?")
-    .get(id, adminId) as TransferRow | undefined;
+  const row = await db.one<TransferRow>("SELECT * FROM site_transfers WHERE id=? AND admin_id=?", id, adminId);
   if (!row) throw new HttpError(404, "Pekerjaan tidak ditemukan.");
   if (row.expires_at < Date.now() || row.status === "expired")
     throw new HttpError(410, "Cadangan kedaluwarsa setelah 24 jam.");
@@ -96,17 +91,15 @@ export function publicTransfer(row: TransferRow) {
         : null,
   };
 }
-export function newTransfer(
-  db: Sqlite,
+export async function newTransfer(
+  db: DbConnection,
   adminId: string,
   kind: "backup" | "restore",
   status = "queued",
 ) {
   const id = randomUUID();
   try {
-    db.prepare(
-      "INSERT INTO site_transfers (id,admin_id,kind,status,message,active_slot,created_at,expires_at) VALUES (?,?,?,?,?,1,?,?)",
-    ).run(
+    await db.run("INSERT INTO site_transfers (id,admin_id,kind,status,message,active_slot,created_at,expires_at) VALUES (?,?,?,?,?,1,?,?)",
       id,
       adminId,
       kind,
@@ -116,7 +109,7 @@ export function newTransfer(
       Date.now() + 24 * 60 * 60 * 1000,
     );
   } catch (e) {
-    if (db.prepare("SELECT id FROM site_transfers WHERE active_slot=1").get())
+    if (await db.one("SELECT id FROM site_transfers WHERE active_slot=1"))
       throw new CMSStateError(
         423,
         "Ada proses cadangan atau pemulihan lain. Tunggu sampai selesai.",
@@ -126,17 +119,14 @@ export function newTransfer(
   }
   return id;
 }
-export function startTransfer(
+export async function startTransfer(
   id: string,
   operation: "backup" | "validate" | "apply",
 ) {
   const workerFile = path.resolve("dist/site-transfer-worker.cjs");
   if (!existsSync(workerFile)) {
-    database()
-      .prepare(
-        "UPDATE site_transfers SET status='failed',active_slot=NULL,message=? WHERE id=?",
-      )
-      .run(
+    await database()
+      .run("UPDATE site_transfers SET status='failed',active_slot=NULL,message=? WHERE id=?",
         "Worker belum dibangun. Jalankan pnpm worker:build lalu coba kembali.",
         id,
       );
@@ -151,52 +141,45 @@ export function startTransfer(
     },
   });
   runtime.workers.set(id, worker);
-  const failed = () => {
-    const db = database();
-    db.transaction(() => {
-      db.prepare(
-        "UPDATE site_transfers SET status='failed',message='Cadangan pengaman terputus. Buat pekerjaan baru.' WHERE id=(SELECT safety_id FROM site_transfers WHERE id=?) AND status='running'",
-      ).run(id);
-      db.prepare(
-        "UPDATE site_transfers SET safety_id=NULL WHERE id=? AND safety_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM site_transfers safety WHERE safety.id=site_transfers.safety_id AND safety.status='ready')",
-      ).run(id);
-      db.prepare(
-        "UPDATE site_transfers SET status='failed',active_slot=NULL,message=? WHERE id=? AND active_slot=1",
-      ).run(
-        "Proses terhenti. Konten yang telah tersimpan tetap tersedia; buat pekerjaan baru.",
-        id,
-      );
-      db.prepare(
-        "DELETE FROM app_meta WHERE key='cms_maintenance' AND value=?",
-      ).run(id);
-    }).immediate();
+  const failed = async () => {
+    await database().transaction(async tx => {
+      await tx.run("UPDATE site_transfers AS safety JOIN site_transfers AS job ON job.safety_id=safety.id SET safety.status='failed',safety.message='Cadangan pengaman terputus. Buat pekerjaan baru.' WHERE job.id=? AND safety.status='running'", id);
+      await clearInvalidSafetyIds(tx, id);
+      await tx.run("UPDATE site_transfers SET status='failed',active_slot=NULL,message=? WHERE id=? AND active_slot=1", "Proses terhenti. Konten yang telah tersimpan tetap tersedia; buat pekerjaan baru.", id);
+      await tx.run("DELETE FROM app_meta WHERE `key`='cms_maintenance' AND value=?", id);
+    }, 'cms');
   };
-  worker.once("error", failed);
+  worker.once("error", () => console.error('Pekerja transfer gagal.'));
   worker.once("exit", () => {
     runtime.workers.delete(id);
-    failed();
+    void failed().catch(() => console.error('Status transfer belum dapat dibersihkan.'));
   });
   worker.unref();
 }
 export async function createBackup(adminId: string, generation: string | null) {
   await initializeTransfers();
   const db = database();
-  assertCMSWrite(db, generation);
-  const id = newTransfer(db, adminId, "backup");
-  startTransfer(id, "backup");
-  return publicTransfer(ownedTransfer(db, id, adminId));
+  const id = await db.transaction(async tx => {
+    await assertCMSWrite(tx, generation);
+    return newTransfer(tx, adminId, 'backup');
+  }, 'cms');
+  await startTransfer(id, 'backup');
+  return publicTransfer(await ownedTransfer(db, id, adminId));
 }
 export async function uploadRestore(request: Request, adminId: string) {
   await initializeTransfers();
   const db = database();
-  assertCMSWrite(db, request.headers.get("x-cms-generation"));
+  await assertCMSWrite(db, request.headers.get("x-cms-generation"));
   if (request.headers.get("content-type")?.split(";")[0] !== "application/zip")
     throw new HttpError(415, "Unggah berkas ZIP website.");
   if (!request.body) throw new HttpError(400, "Pilih berkas ZIP.");
   const declared = Number(request.headers.get("content-length") || 0);
   if (declared > ARCHIVE_LIMITS.zip)
     throw new HttpError(413, "ZIP maksimal 1 GB.");
-  const id = newTransfer(db, adminId, "restore", "uploading");
+  const id = await db.transaction(async tx => {
+    await assertCMSWrite(tx, request.headers.get('x-cms-generation'));
+    return newTransfer(tx, adminId, 'restore', 'uploading');
+  }, 'cms');
   const directory = transferDir(id);
   try {
     await mkdir(directory, { mode: 0o700 });
@@ -225,80 +208,46 @@ export async function uploadRestore(request: Request, adminId: string) {
       { signal: request.signal },
     );
     if (!bytes) throw new HttpError(400, "Berkas kosong.");
-    assertCMSWrite(db, request.headers.get("x-cms-generation"));
-    db.prepare(
-      "UPDATE site_transfers SET status='queued',message='Memeriksa ZIP…' WHERE id=?",
-    ).run(id);
-    startTransfer(id, "validate");
-    return publicTransfer(ownedTransfer(db, id, adminId));
+    await assertCMSWrite(db, request.headers.get("x-cms-generation"));
+    await db.run("UPDATE site_transfers SET status='queued',message='Memeriksa ZIP…' WHERE id=?", id);
+    await startTransfer(id, "validate");
+    return publicTransfer(await ownedTransfer(db, id, adminId));
   } catch (e) {
-    db.prepare(
-      "UPDATE site_transfers SET status='failed',active_slot=NULL,message='Unggahan gagal. Unggah kembali.' WHERE id=?",
-    ).run(id);
+    await db.run("UPDATE site_transfers SET status='failed',active_slot=NULL,message='Unggahan gagal. Unggah kembali.' WHERE id=?", id);
     await rm(directory, { recursive: true, force: true });
     throw e;
   }
 }
-export function reviewRestore(
-  id: string,
-  adminId: string,
-  generation: string | null,
-) {
-  const db = database();
-  assertCMSWrite(db, generation);
-  return db
-    .transaction(() => {
-      const row = ownedTransfer(db, id, adminId);
-      if (
-        row.kind !== "restore" ||
-        !["ready_review", "needs_review"].includes(row.status) ||
-        !row.summary
-      )
-        throw new HttpError(409, "Cadangan belum siap ditinjau.");
-      const summary = JSON.parse(row.summary) as ArchiveSummary;
-      summary.before = currentCounts(db);
-      const revision = contentRevision(db);
-      db.prepare(
-        "UPDATE site_transfers SET summary=?,expected_revision=?,status='ready_review',message='Periksa ringkasan sebelum memulihkan.' WHERE id=?",
-      ).run(JSON.stringify(summary), revision, id);
-      return publicTransfer(ownedTransfer(db, id, adminId));
-    })
-    .immediate();
+export async function reviewRestore(id: string, adminId: string, generation: string | null) {
+  return database().transaction(async tx => {
+    await assertCMSWrite(tx, generation);
+    const row = await ownedTransfer(tx, id, adminId);
+    if (row.kind !== 'restore' || !['ready_review', 'needs_review'].includes(row.status) || !row.summary)
+      throw new HttpError(409, 'Cadangan belum siap ditinjau.');
+    const summary = JSON.parse(row.summary) as ArchiveSummary;
+    summary.before = await currentCounts(tx);
+    const revision = await contentRevision(tx);
+    await tx.run("UPDATE site_transfers SET summary=?,expected_revision=?,status='ready_review',message='Periksa ringkasan sebelum memulihkan.' WHERE id=?", JSON.stringify(summary), revision, id);
+    return publicTransfer(await ownedTransfer(tx, id, adminId));
+  }, 'cms');
 }
-export function applyRestore(
-  id: string,
-  adminId: string,
-  generation: string | null,
-  revision: string,
-) {
+export async function applyRestore(id: string, adminId: string, generation: string | null, revision: string) {
   const db = database();
-  assertCMSWrite(db, generation);
-  db.transaction(() => {
-    assertCMSWrite(db, generation);
-    const row = ownedTransfer(db, id, adminId);
-    if (row.kind !== "restore" || row.status !== "ready_review")
-      throw new HttpError(409, "Tinjau cadangan terlebih dahulu.");
-    if (row.expected_revision !== revision || contentRevision(db) !== revision)
-      throw new CMSStateError(
-        409,
-        "Konten website berubah. Tekan Tinjau ulang sebelum memulihkan.",
-        "VERSION_CONFLICT",
-      );
-    if (db.prepare("SELECT id FROM site_transfers WHERE active_slot=1").get())
-      throw new CMSStateError(
-        423,
-        "Ada proses lain. Tunggu sebentar.",
-        "CMS_BUSY",
-      );
-    db.prepare(
-      "UPDATE site_transfers SET active_slot=1,status='queued',message='Membuat cadangan pengaman…' WHERE id=?",
-    ).run(id);
-  }).immediate();
-  startTransfer(id, "apply");
-  return publicTransfer(ownedTransfer(db, id, adminId));
+  await db.transaction(async tx => {
+    await assertCMSWrite(tx, generation);
+    const row = await ownedTransfer(tx, id, adminId);
+    if (row.kind !== 'restore' || row.status !== 'ready_review') throw new HttpError(409, 'Tinjau cadangan terlebih dahulu.');
+    if (row.expected_revision !== revision || await contentRevision(tx) !== revision)
+      throw new CMSStateError(409, 'Konten website berubah. Tekan Tinjau ulang sebelum memulihkan.', 'VERSION_CONFLICT');
+    if (await tx.one('SELECT id FROM site_transfers WHERE active_slot=1'))
+      throw new CMSStateError(423, 'Ada proses lain. Tunggu sebentar.', 'CMS_BUSY');
+    await tx.run("UPDATE site_transfers SET active_slot=1,status='queued',message='Membuat cadangan pengaman…' WHERE id=?", id);
+  }, 'cms');
+  await startTransfer(id, 'apply');
+  return publicTransfer(await ownedTransfer(db, id, adminId));
 }
 export async function downloadTransfer(id: string, adminId: string) {
-  const row = ownedTransfer(database(), id, adminId);
+  const row = await ownedTransfer(database(), id, adminId);
   if (row.kind !== "backup" || row.status !== "ready")
     throw new HttpError(409, "Cadangan belum siap diunduh.");
   const file = path.join(transferDir(id), "website.zip");

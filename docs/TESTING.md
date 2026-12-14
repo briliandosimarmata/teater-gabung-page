@@ -1,5 +1,14 @@
 # Pengujian versi VPS dan batas verifikasi
 
+## Branch Hostinger MySQL — 14 Desember 2026
+
+MariaDB lokal 11.4.14, Node 24.20.0 dan Next 16.4.6. Instalasi frozen, typecheck, build produksi tanpa variabel database dan 26 tes lulus. Lint mencatat 0 error dan 21 warning pada kode lama. Integrasi mode Next biasa dan standalone meliputi sesi, CRUD, draf, konflik, media, impor SQL, backup dan restore ZIP. QA responsif publik di Chrome dan CMS di Chrome, Firefox serta WebKit lulus. SQL admin yang dibuat lewat CLI interaktif juga diimpor dan dipakai login.
+
+Cadangan CMS dari 13 Desember diuji dalam database lokal sementara. Dump SQL hasil pemulihan berhasil diimpor ulang dan menampilkan metadata 13 karya, 6 prestasi, serta 96 media. Checksum setiap berkas media sesuai manifest cadangan. Rilis MySQL belum diuji pada hPanel dan Docker daemon tidak tersedia di Mac saat pengujian.
+
+Hasil VPS di bagian berikut merekam rilis SQLite sebelumnya. Perintah di bagian akhir memakai MySQL/MariaDB.
+
+
 ## Deployment VPS HTTPS — 19 Oktober 2026
 
 Deployment `https://teater-gabung.briliando.dev` telah diuji pada Ubuntu 24.04 LTS x86_64, Docker 29.8.2, Compose v5.6.0 dan Nginx 1.24.0. Domain langsung menunjuk VPS. Aplikasi satu instance memakai image `teater-gabung-vps:20261019-v1`, user 1001:1001, volume permanen `/data`, dan port **127.0.0.1:3101** karena 3100 dipakai layanan lain. Rincian instalasi serta bukti operasi ada pada [catatan deployment](DEPLOYMENT-TEATER-GABUNG.md).
@@ -189,11 +198,13 @@ Dicatat 19 Oktober 2026. Source lama tetap terpisah; tidak ada deployment ke VPS
 
 Sebagian alat/dependency dipulihkan dari cache npm lokal untuk pemeriksaan yang memungkinkan. Ini bukan pengganti instalasi sesuai lockfile. Jalankan seluruh pemeriksaan di bawah pada lingkungan dengan akses instalasi dan Docker sebelum menerima staging sebagai terverifikasi.
 
-## Perintah lengkap
+## Perintah lengkap untuk MySQL/MariaDB
 
-Node 24 LTS dan pnpm 11.25.0:
+Node 24 LTS dan pnpm 11.25.0. Jalankan pengujian DB pada server MariaDB/MySQL sementara. User QA memerlukan izin membuat dan menghapus skema dengan prefiks `teater_test_`. Tes mengatur DB_NAME sendiri dan membersihkan skema ketika selesai.
 
 ```sh
+export TEST_MYSQL_HOST=127.0.0.1 TEST_MYSQL_PORT=33316 TEST_MYSQL_USER=root
+# Isi TEST_MYSQL_PASSWORD jika server QA membutuhkannya.
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm lint
@@ -202,7 +213,7 @@ pnpm build
 pnpm test:integration
 ```
 
-Build tidak memerlukan DB staging, akun/secret autentikasi atau akses layanan runtime. Native SQLite dan font tetap harus terinstal dari dependency. Tes runtime memerlukan **build terkini**, database/unggahan sementara dan akun test acak; tidak menggunakan header identitas untuk memberi akses.
+Build tidak memerlukan DB staging, akun/secret autentikasi atau akses layanan runtime. Driver mysql2 dan font diinstal dari dependency. Tes runtime memerlukan **build terkini**, database/unggahan sementara dan akun test acak; tidak menggunakan header identitas untuk memberi akses.
 
 ```sh
 # Setelah .env diisi; hanya validasi konfigurasi.
@@ -217,8 +228,8 @@ Container test menggunakan project/image QA acak, volume terpisah dan port 3199;
 - `content.test.ts`, `presentation.test.ts`: konten/URL, stream providers, default yang diberi label, origin, batas body dan byte MIME, filter/ringkasan/sampul.
 - `password.test.ts`: scrypt dengan salt acak, password salah, penolakan hash invalid/password singkat, cookie, proxy, origin config dan batas hashing paralel.
 - `import-format.test.ts`: fixture dengan bentuk persis ekspor CMS lama, field metadata, byte/MIME/ukuran, referensi, traversal dan penolakan status/metadata invalid.
-- `database.test.ts`: migrasi, seed sekali, penghapusan tanpa seed ulang, draf tersembunyi, versi/slug, upload/delete/reference, kompensasi DB/filesystem, impor dry-run/konflik/rollback/metadata, backup WAL dan restore checksum/integritas/penolakan target terisi.
-- `sessions.test.ts`: akun/hash, login sungguhan, token hashed di DB, rotasi, kedaluwarsa, logout, pencabutan saat reset dan rate limit SQLite.
+- `database.test.ts`: migrasi, seed sekali, penghapusan tanpa seed ulang, draf tersembunyi, versi/slug, upload/delete/reference, kompensasi DB/filesystem, impor dry-run/konflik/rollback/metadata, impor dump SQL, akun admin dari SQL terpisah, checksum backup dan pemulihan SQL/media.
+- `sessions.test.ts`: akun/hash, login sungguhan, token hashed di DB, rotasi, kedaluwarsa, logout, pencabutan saat reset dan rate limit MySQL.
 - `runtime.mjs`: server Next hasil build; publik dan enam jenis detail, admin anonim/header platform palsu ditolak, login/logout cookie, CRUD/preview/draf/terbit, CSRF, versi 409, upload/read/ETag/PDF/delete, format/ukuran, media masih dipakai, ekspor/impor, seed berulang, backup/restore.
 - `container.mjs`: build image/startup/readiness, login nyata, edit profil dan upload, stop/remove/recreate container dengan volume sama, pemeriksaan konten/media/sesi persisten.
 

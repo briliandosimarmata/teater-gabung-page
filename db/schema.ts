@@ -1,90 +1,47 @@
-import { sql } from "drizzle-orm";
-import {
-  sqliteTable,
-  text,
-  integer,
-  uniqueIndex,
-  index,
-  customType,
-} from "drizzle-orm/sqlite-core";
-export const settings = sqliteTable("settings", {
-  id: text("id").primaryKey(),
-  data: text("data").notNull(),
-  version: integer("version").notNull().default(1),
-  updatedAt: text("updated_at").notNull(),
+import { sql } from 'drizzle-orm';
+import { bigint, char, check, index, int, longtext, mysqlTable, text, uniqueIndex, varchar } from 'drizzle-orm/mysql-core';
+
+const timestamp = (name: string) => varchar(name, {length:40}).notNull();
+const milliseconds = (name: string) => bigint(name,{mode:'number',unsigned:true}).notNull();
+const uuid = (name: string) => varchar(name,{length:36});
+
+export const settings = mysqlTable('settings', {
+  id: varchar('id',{length:200}).primaryKey(), data: longtext('data').notNull(),
+  version: int('version',{unsigned:true}).notNull().default(1), updatedAt: timestamp('updated_at'),
 });
-export const entries = sqliteTable(
-  "entries",
-  {
-    id: text("id").primaryKey(),
-    collection: text("collection").notNull(),
-    slug: text("slug"),
-    data: text("data").notNull(),
-    status: text("status").notNull().default("draft"),
-    sortOrder: integer("sort_order").notNull().default(0),
-    version: integer("version").notNull().default(1),
-    updatedAt: text("updated_at").notNull(),
-  },
-  (t) => [uniqueIndex("entry_slug_unique").on(t.collection, t.slug)],
-);
-export const media = sqliteTable("media", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  mime: text("mime").notNull(),
-  size: integer("size").notNull(),
-  createdAt: text("created_at").notNull(),
+export const entries = mysqlTable('entries', {
+  id: varchar('id',{length:200}).primaryKey(), collection: varchar('collection',{length:20}).notNull(),
+  slug: varchar('slug',{length:200}), data: longtext('data').notNull(),
+  status: varchar('status',{length:16}).notNull().default('draft'), sortOrder: int('sort_order').notNull().default(0),
+  version: int('version',{unsigned:true}).notNull().default(1), updatedAt: timestamp('updated_at'),
+}, t => [uniqueIndex('entry_slug_unique').on(t.collection,t.slug),index('entries_list').on(t.collection,t.status,t.sortOrder,t.updatedAt)]);
+export const media = mysqlTable('media', {
+  id: varchar('id',{length:90}).primaryKey(), name: varchar('name',{length:200}).notNull(),
+  mime: varchar('mime',{length:40}).notNull(), size: int('size',{unsigned:true}).notNull(), createdAt: timestamp('created_at'),
 });
-export const appMeta = sqliteTable("app_meta", {
-  key: text("key").primaryKey(),
-  value: text("value").notNull(),
+export const appMeta = mysqlTable('app_meta', {
+  key: varchar('key',{length:100}).primaryKey(), value: varchar('value',{length:255}).notNull(),
 });
-const loginText = customType<{ data: string }>({
-  dataType: () => "text COLLATE NOCASE",
+export const admins = mysqlTable('admins', {
+  id: uuid('id').primaryKey(), login: varchar('login',{length:200}).notNull().unique(),
+  passwordHash: varchar('password_hash',{length:255}).notNull(), createdAt: timestamp('created_at'),
 });
-export const admins = sqliteTable("admins", {
-  id: text("id").primaryKey(),
-  login: loginText("login").notNull().unique(),
-  passwordHash: text("password_hash").notNull(),
-  createdAt: text("created_at").notNull(),
-});
-export const sessions = sqliteTable(
-  "sessions",
-  {
-    tokenHash: text("token_hash").primaryKey(),
-    adminId: text("admin_id")
-      .notNull()
-      .references(() => admins.id, { onDelete: "cascade" }),
-    expiresAt: integer("expires_at").notNull(),
-    createdAt: integer("created_at").notNull(),
-  },
-  (t) => [index("sessions_expiry").on(t.expiresAt)],
-);
-export const loginLimits = sqliteTable("login_limits", {
-  key: text("key").primaryKey(),
-  attempts: integer("attempts").notNull(),
-  resetAt: integer("reset_at").notNull(),
-});
-export const siteTransfers = sqliteTable(
-  "site_transfers",
-  {
-    id: text("id").primaryKey(),
-    adminId: text("admin_id")
-      .notNull()
-      .references(() => admins.id, { onDelete: "cascade" }),
-    kind: text("kind").notNull(),
-    status: text("status").notNull(),
-    message: text("message").notNull(),
-    summary: text("summary"),
-    expectedRevision: text("expected_revision"),
-    safetyId: text("safety_id"),
-    activeSlot: integer("active_slot"),
-    createdAt: text("created_at").notNull(),
-    expiresAt: integer("expires_at").notNull(),
-  },
-  (t) => [
-    uniqueIndex("site_transfers_one_active")
-      .on(t.activeSlot)
-      .where(sql`${t.activeSlot}=1`),
-    index("site_transfers_owner").on(t.adminId, t.createdAt),
-  ],
-);
+export const sessions = mysqlTable('sessions', {
+  tokenHash: char('token_hash',{length:64}).primaryKey(),
+  adminId: uuid('admin_id').notNull().references(() => admins.id,{onDelete:'cascade'}),
+  expiresAt: milliseconds('expires_at'), createdAt: milliseconds('created_at'),
+}, t => [index('sessions_expiry').on(t.expiresAt)]);
+export const loginLimits = mysqlTable('login_limits', {
+  key: varchar('key',{length:80}).primaryKey(), attempts: int('attempts',{unsigned:true}).notNull(), resetAt: milliseconds('reset_at'),
+}, t => [index('login_limits_expiry').on(t.resetAt)]);
+export const siteTransfers = mysqlTable('site_transfers', {
+  id: uuid('id').primaryKey(), adminId: uuid('admin_id').notNull().references(() => admins.id,{onDelete:'cascade'}),
+  kind: varchar('kind',{length:12}).notNull(), status: varchar('status',{length:20}).notNull(),
+  message: varchar('message',{length:400}).notNull(), summary: text('summary'),
+  expectedRevision: char('expected_revision',{length:64}), safetyId: uuid('safety_id'), activeSlot: int('active_slot'),
+  createdAt: timestamp('created_at'), expiresAt: milliseconds('expires_at'),
+}, t => [
+  check('site_transfers_kind',sql`${t.kind} in ('backup','restore')`),
+  check('site_transfers_active_slot',sql`${t.activeSlot}=1 or ${t.activeSlot} is null`),
+  uniqueIndex('site_transfers_one_active').on(t.activeSlot), index('site_transfers_owner').on(t.adminId,t.createdAt),
+]);

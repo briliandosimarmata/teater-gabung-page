@@ -20,33 +20,27 @@ const {
   id: string;
   operation: "backup" | "validate" | "apply";
   config: {
-    database: string;
     uploads: string;
     dataDir: string;
     origin: string;
   };
   publicRoot: string;
 };
-const db = openDatabase(cfg.database);
+const db = openDatabase();
 const directory = path.join(cfg.dataDir, "transfers", id);
 const stage = path.join(directory, "stage");
-const job = () =>
-  db.prepare("SELECT * FROM site_transfers WHERE id=?").get(id) as TransferRow;
+const job = async () => (await db.one<TransferRow>("SELECT * FROM site_transfers WHERE id=?", id))!;
 const release = () =>
   db
-    .prepare("DELETE FROM app_meta WHERE key='cms_maintenance' AND value=?")
-    .run(id);
-const maintain = () =>
-  db
-    .prepare(
-      "INSERT INTO app_meta (key,value) VALUES ('cms_maintenance',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-    )
-    .run(id);
+    .run("DELETE FROM app_meta WHERE `key`='cms_maintenance' AND value=?", id);
+const maintain = () => db.transaction(async tx => tx.run(
+  "INSERT INTO app_meta (`key`,value) VALUES ('cms_maintenance',?) ON DUPLICATE KEY UPDATE value=VALUES(value)", id,
+), 'cms');
 async function run() {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  db.prepare("UPDATE site_transfers SET status='running' WHERE id=?").run(id);
+  await db.run("UPDATE site_transfers SET status='running' WHERE id=?", id);
   if (operation === "backup") {
-    maintain();
+    await maintain();
     await createArchive(
       db,
       cfg.uploads,
@@ -55,9 +49,7 @@ async function run() {
       publicRoot,
       release,
     );
-    db.prepare(
-      "UPDATE site_transfers SET status='ready',active_slot=NULL,message='Cadangan siap diunduh. Berlaku 24 jam.' WHERE id=?",
-    ).run(id);
+    await db.run("UPDATE site_transfers SET status='ready',active_slot=NULL,message='Cadangan siap diunduh. Berlaku 24 jam.' WHERE id=?", id);
     return;
   }
   await rm(stage, { recursive: true, force: true });
@@ -70,7 +62,7 @@ async function run() {
   if (operation === "validate") {
     const summary = {
       createdAt: archive.manifest.createdAt,
-      before: currentCounts(db),
+      before: await currentCounts(db),
       after: {
         works: archive.data.works.length,
         achievements: archive.data.achievements.length,
@@ -79,25 +71,21 @@ async function run() {
       assets: archive.manifest.counts.assets,
       bytes: archive.bytes,
     };
-    db.prepare(
-      "UPDATE site_transfers SET status='ready_review',active_slot=NULL,summary=?,expected_revision=?,message='ZIP valid. Periksa ringkasan sebelum memulihkan.' WHERE id=?",
-    ).run(JSON.stringify(summary), contentRevision(db), id);
+    await db.run("UPDATE site_transfers SET status='ready_review',active_slot=NULL,summary=?,expected_revision=?,message='ZIP valid. Periksa ringkasan sebelum memulihkan.' WHERE id=?", JSON.stringify(summary), await contentRevision(db), id);
     return;
   }
-  const expected = job().expected_revision;
-  if (!expected || expected !== contentRevision(db))
+  const expected = (await job()).expected_revision;
+  if (!expected || expected !== await contentRevision(db))
     throw new CMSStateError(
       409,
       "Konten berubah. Tinjau ulang cadangan.",
       "VERSION_CONFLICT",
     );
-  maintain();
+  await maintain();
   const safetyId = randomUUID();
   const safetyDir = path.join(cfg.dataDir, "transfers", safetyId);
-  const row = job();
-  db.prepare(
-    "INSERT INTO site_transfers (id,admin_id,kind,status,message,created_at,expires_at) VALUES (?,?,?,?,?,?,?)",
-  ).run(
+  const row = await job();
+  await db.run("INSERT INTO site_transfers (id,admin_id,kind,status,message,created_at,expires_at) VALUES (?,?,?,?,?,?,?)",
     safetyId,
     row.admin_id,
     "backup",
@@ -106,7 +94,7 @@ async function run() {
     new Date().toISOString(),
     Date.now() + 24 * 60 * 60 * 1000,
   );
-  db.prepare("UPDATE site_transfers SET safety_id=? WHERE id=?").run(
+  await db.run("UPDATE site_transfers SET safety_id=? WHERE id=?",
     safetyId,
     id,
   );
@@ -119,24 +107,20 @@ async function run() {
       publicRoot,
       release,
     );
-    db.prepare("UPDATE site_transfers SET status='ready' WHERE id=?").run(
+    await db.run("UPDATE site_transfers SET status='ready' WHERE id=?",
       safetyId,
     );
-    db.prepare("UPDATE site_transfers SET safety_id=? WHERE id=?").run(
+    await db.run("UPDATE site_transfers SET safety_id=? WHERE id=?",
       safetyId,
       id,
     );
   } catch (e) {
-    db.prepare(
-      "UPDATE site_transfers SET status='failed',message='Cadangan pengaman gagal. Pemulihan dibatalkan.' WHERE id=?",
-    ).run(safetyId);
-    db.prepare("UPDATE site_transfers SET safety_id=NULL WHERE id=?").run(id);
+    await db.run("UPDATE site_transfers SET status='failed',message='Cadangan pengaman gagal. Pemulihan dibatalkan.' WHERE id=?", safetyId);
+    await db.run("UPDATE site_transfers SET safety_id=NULL WHERE id=?", id);
     throw e;
   }
-  maintain();
-  db.prepare(
-    "UPDATE site_transfers SET message='Memulihkan konten dan media…' WHERE id=?",
-  ).run(id);
+  await maintain();
+  await db.run("UPDATE site_transfers SET message='Memulihkan konten dan media…' WHERE id=?", id);
   await applyArchive(
     db,
     cfg.uploads,
@@ -144,29 +128,23 @@ async function run() {
     stage,
     expected,
     cfg.origin,
-    () => {
-      db.prepare(
-        "UPDATE site_transfers SET status='completed',active_slot=NULL,message='Website berhasil dipulihkan. Muat ulang CMS.' WHERE id=?",
-      ).run(id);
+    async tx => {
+      await tx.run("UPDATE site_transfers SET status='completed',active_slot=NULL,message='Website berhasil dipulihkan. Muat ulang CMS.' WHERE id=?", id);
     },
   );
   await rm(stage, { recursive: true, force: true });
 }
 run()
-  .catch((e) => {
+  .catch(async (e) => {
     const conflict =
       e instanceof CMSStateError && e.code === "VERSION_CONFLICT";
     const message =
       (e instanceof Error && !("code" in e)) || e instanceof CMSStateError
         ? e.message
         : "Berkas tidak dapat diproses. Periksa ZIP dan ruang penyimpanan lalu coba kembali.";
-    db.prepare(
-      "UPDATE site_transfers SET status=?,active_slot=NULL,message=? WHERE id=? AND status!='completed'",
-    ).run(conflict ? "needs_review" : "failed", message.slice(0, 400), id);
+    await db.run("UPDATE site_transfers SET status=?,active_slot=NULL,message=? WHERE id=? AND status!='completed'", conflict ? "needs_review" : "failed", message.slice(0, 400), id);
   })
-  .finally(() => {
-    db.prepare(
-      "DELETE FROM app_meta WHERE key='cms_maintenance' AND value=?",
-    ).run(id);
-    db.close();
+  .finally(async () => {
+    await db.run("DELETE FROM app_meta WHERE `key`='cms_maintenance' AND value=?", id);
+    await db.close();
   });

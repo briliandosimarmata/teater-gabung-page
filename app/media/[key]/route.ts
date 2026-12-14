@@ -7,7 +7,7 @@ export const dynamic='force-dynamic';
 export const runtime='nodejs';
 export async function GET(request:Request,{params}:{params:Promise<{key:string}>}){
  const {key}=await params;if(!MEDIA_KEY.test(key))return new Response('Not found',{status:404});
- const row=database().prepare('SELECT mime,size FROM media WHERE id=?').get(key) as {mime:string,size:number}|undefined;
+ const row=await database().one<{mime:string,size:number}>('SELECT mime,size FROM media WHERE id=?',key);
  if(!row)return new Response('Not found',{status:404});
  let bytes:Buffer;
  try{const file=mediaPath(config().uploads,key);if(!lstatSync(file).isFile())return new Response('Not found',{status:404});bytes=readFileSync(file);}catch{return new Response('Not found',{status:404});}

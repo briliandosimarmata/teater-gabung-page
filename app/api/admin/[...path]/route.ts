@@ -55,26 +55,22 @@ async function handle(request: Request, context: Context) {
     const db = database();
     await initializeTransfers();
     if (resource === "me" && request.method === "GET")
-      return json({ ...user, generation: cmsGeneration(db) });
+      return json({ ...user, generation: await cmsGeneration(db) });
     if (request.method !== "GET")
-      assertCMSWrite(db, request.headers.get("x-cms-generation"));
+      await assertCMSWrite(db, request.headers.get("x-cms-generation"));
     if (resource === "settings") {
       if (request.method === "GET") return json(await getSettings());
       if (request.method === "PUT") {
         const body = saveSettingsSchema.parse(await readJson(request));
         const now = new Date().toISOString();
-        const r = db
-          .transaction(() => {
-            assertCMSWrite(db, request.headers.get("x-cms-generation"));
-            validateReferences(db, body.data);
-            return db
-              .prepare(
-                "UPDATE settings SET data=?,version=version+1,updated_at=? WHERE id=? AND version=?",
-              )
-              .run(JSON.stringify(body.data), now, "main", body.version);
-          })
-          .immediate();
-        if (!r.changes)
+        const changes = await db
+          .transaction(async tx => {
+            await assertCMSWrite(tx, request.headers.get("x-cms-generation"));
+            await validateReferences(tx, body.data);
+            return tx
+              .run("UPDATE settings SET data=?,version=version+1,updated_at=? WHERE id=? AND version=?", JSON.stringify(body.data), now, "main", body.version);
+          }, "cms");
+        if (!changes)
           return json(
             {
               error:
@@ -97,12 +93,10 @@ async function handle(request: Request, context: Context) {
         const now = new Date().toISOString();
         if (request.method === "POST") {
           const entryId = crypto.randomUUID();
-          db.transaction(() => {
-            assertCMSWrite(db, request.headers.get("x-cms-generation"));
-            validateReferences(db, data);
-            db.prepare(
-              "INSERT INTO entries (id,collection,slug,data,status,sort_order,version,updated_at) VALUES (?,?,?,?,?,?,?,?)",
-            ).run(
+          await db.transaction(async tx => {
+            await assertCMSWrite(tx, request.headers.get("x-cms-generation"));
+            await validateReferences(tx, data);
+            await tx.run("INSERT INTO entries (id,collection,slug,data,status,sort_order,version,updated_at) VALUES (?,?,?,?,?,?,?,?)",
               entryId,
               collection,
               "slug" in data ? data.slug : null,
@@ -112,23 +106,21 @@ async function handle(request: Request, context: Context) {
               1,
               now,
             );
-          }).immediate();
+          }, "cms");
           return json(
             { ...data, id: entryId, version: 1, updatedAt: now },
             201,
           );
         }
-        if (!id || !body.version)
+        const version = body.version;
+        if (!id || !version)
           throw new HttpError(400, "ID dan versi diperlukan.");
-        const r = db
-          .transaction(() => {
-            assertCMSWrite(db, request.headers.get("x-cms-generation"));
-            validateReferences(db, data);
-            return db
-              .prepare(
-                "UPDATE entries SET slug=?,data=?,status=?,sort_order=?,version=version+1,updated_at=? WHERE id=? AND collection=? AND version=?",
-              )
-              .run(
+        const changes = await db
+          .transaction(async tx => {
+            await assertCMSWrite(tx, request.headers.get("x-cms-generation"));
+            await validateReferences(tx, data);
+            return tx
+              .run("UPDATE entries SET slug=?,data=?,status=?,sort_order=?,version=version+1,updated_at=? WHERE id=? AND collection=? AND version=?",
                 "slug" in data ? data.slug : null,
                 JSON.stringify(data),
                 data.status,
@@ -136,11 +128,10 @@ async function handle(request: Request, context: Context) {
                 now,
                 id,
                 collection,
-                body.version,
+                version,
               );
-          })
-          .immediate();
-        if (!r.changes)
+          }, "cms");
+        if (!changes)
           return json(
             {
               error:
@@ -149,23 +140,19 @@ async function handle(request: Request, context: Context) {
             },
             409,
           );
-        return json({ ...data, id, version: body.version + 1, updatedAt: now });
+        return json({ ...data, id, version: version + 1, updatedAt: now });
       }
       if (request.method === "DELETE" && id) {
         const v = Number(new URL(request.url).searchParams.get("version"));
         if (!Number.isInteger(v) || v < 1)
           throw new HttpError(400, "Versi diperlukan.");
-        const r = db
-          .transaction(() => {
-            assertCMSWrite(db, request.headers.get("x-cms-generation"));
-            return db
-              .prepare(
-                "DELETE FROM entries WHERE id=? AND collection=? AND version=?",
-              )
-              .run(id, collection, v);
-          })
-          .immediate();
-        if (!r.changes)
+        const changes = await db
+          .transaction(async tx => {
+            await assertCMSWrite(tx, request.headers.get("x-cms-generation"));
+            return tx
+              .run("DELETE FROM entries WHERE id=? AND collection=? AND version=?", id, collection, v);
+          }, "cms");
+        if (!changes)
           return json(
             {
               error: "Konten berubah atau telah dihapus. Muat ulang daftar.",
@@ -207,23 +194,23 @@ async function handle(request: Request, context: Context) {
         if (file.size > MAX_UPLOAD_BYTES)
           throw new HttpError(413, "Ukuran file maksimal 10 MB.");
         const body = new Uint8Array(await file.arrayBuffer());
-        assertCMSWrite(db, request.headers.get("x-cms-generation"));
+        await assertCMSWrite(db, request.headers.get("x-cms-generation"));
         return json(
-          uploadMedia(db, config().uploads, body, file.name, () =>
-            assertCMSWrite(db, request.headers.get("x-cms-generation")),
+          await uploadMedia(db, config().uploads, body, file.name, tx =>
+            assertCMSWrite(tx, request.headers.get("x-cms-generation")),
           ),
           201,
         );
       }
       if (request.method === "DELETE" && id) {
-        deleteMedia(db, config().uploads, id, () =>
-          assertCMSWrite(db, request.headers.get("x-cms-generation")),
+        await deleteMedia(db, config().uploads, id, tx =>
+          assertCMSWrite(tx, request.headers.get("x-cms-generation")),
         );
         return json({ ok: true });
       }
     }
     if (resource === "export" && request.method === "GET")
-      return json(exportContent());
+      return json(await exportContent());
     throw new HttpError(404, "Endpoint tidak ditemukan.");
   } catch (error) {
     if (error instanceof ZodError) return json(validationFeedback(error), 400);
@@ -236,8 +223,7 @@ async function handle(request: Request, context: Context) {
         error.status,
       );
     if (
-      error instanceof Error &&
-      /UNIQUE constraint failed/.test(error.message)
+      error instanceof Error && "code" in error && error.code === "ER_DUP_ENTRY"
     )
       return json(
         {
@@ -247,7 +233,7 @@ async function handle(request: Request, context: Context) {
         },
         409,
       );
-    console.error("CMS request failed", error);
+    console.error("CMS request failed", error instanceof Error ? error.name : "Unknown");
     return json({ error: "Permintaan gagal diproses. Coba lagi." }, 500);
   }
 }

@@ -36,17 +36,11 @@ export async function transferHTTP(
     const generation = request.headers.get("x-cms-generation");
     switch (action) {
       case "list":
-        return json(
-          (
-            database()
-              .prepare(
-                "SELECT * FROM site_transfers WHERE admin_id=? ORDER BY created_at DESC LIMIT 30",
-              )
-              .all(user.id) as TransferRow[]
-          ).map(publicTransfer),
-        );
+        return json((await database().all<TransferRow>(
+          "SELECT * FROM site_transfers WHERE admin_id=? ORDER BY created_at DESC LIMIT 30", user.id,
+        )).map(publicTransfer));
       case "status":
-        return json(publicTransfer(ownedTransfer(database(), id!, user.id)));
+        return json(publicTransfer(await ownedTransfer(database(), id!, user.id)));
       case "download":
         return await downloadTransfer(id!, user.id);
       case "backup":
@@ -54,7 +48,7 @@ export async function transferHTTP(
       case "upload":
         return json(await uploadRestore(request, user.id), 202);
       case "review":
-        return json(reviewRestore(id!, user.id, generation));
+        return json(await reviewRestore(id!, user.id, generation));
       case "apply": {
         const body = z
           .object({
@@ -64,7 +58,7 @@ export async function transferHTTP(
           .strict()
           .parse(await readJson(request));
         return json(
-          applyRestore(id!, user.id, generation, body.expectedRevision),
+          await applyRestore(id!, user.id, generation, body.expectedRevision),
           202,
         );
       }

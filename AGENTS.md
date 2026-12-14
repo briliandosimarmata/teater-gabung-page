@@ -1,4 +1,4 @@
-# Panduan agen — Teater Gabung VPS
+# Panduan agen — Teater Gabung MySQL
 
 Root workspace mandiri: `~/Documents/Code/teater-gabung-page`. Jalankan perintah dari root ini; jangan memakai folder proyek Cloudflare lama. Baca `docs/PROJECT-HANDOFF.md` untuk status penyerahan dan batas verifikasi.
 
@@ -17,16 +17,16 @@ Baca README.md, docs/DEVELOPMENT.md, docs/DESIGN.md, docs/STYLE-AUDIT.md, dan do
 ## Arsitektur
 
 - Next.js App Router standar pada Node 24 LTS, React/TypeScript. Output standalone.
-- SQLite better-sqlite3, Drizzle schema/adapter, query prepared statements, transaksi, WAL, busy timeout.
-- Migrasi SQL tercatat checksum. Jangan mengedit migrasi yang telah diterapkan; tambahkan file bernomor baru dan perbarui skema.
-- Media di luar public/build, URL `/media/[key]`. Docker satu aplikasi, volume `/data`, host loopback port 3100.
+- MySQL/MariaDB melalui mysql2. Gunakan prepared statement, transaksi InnoDB dan penguncian writer CMS.
+- Migrasi aktif di db/mysql dan tercatat checksum. Tambahkan SQL bernomor untuk perubahan skema. Pertahankan migrasi SQLite historis di drizzle/.
+- Media di luar public/build, URL `/media/[key]`. Docker satu aplikasi, volume media `/data`, database MariaDB privat di volume terpisah, host loopback port 3100. Hostinger memakai MySQL hPanel dan DATA_DIR persisten di luar direktori rilis.
 - Tidak ada ketergantungan Sites/Cloudflare, plugin Vite, header identitas platform, atau bypass lokal. Jangan mengubah Site/resource lama.
-- Semua admin/preview/API/upload diotorisasi server dengan sesi SQLite. Password scrypt; akun/reset hanya CLI interaktif, tidak ada password bawaan.
+- Semua admin/preview/API/upload diotorisasi server dengan sesi MySQL. Password scrypt; akun/reset melalui CLI interaktif (opsi SQL admin privat untuk Hostinger), tidak ada password bawaan.
 - Mutasi wajib origin kanonis dari konfigurasi tervalidasi, Zod, parameter binding, optimistic versioning 409. Draf tidak boleh bocor melalui halaman/API publik.
 - Jangan percaya Host/X-Forwarded-* untuk origin. Dalam topologi tunggal, hanya X-Real-IP yang ditimpa Nginx dipakai rate limit. Aplikasi tidak boleh dipublikasikan langsung ke jaringan.
 - Cookie HttpOnly, SameSite=Strict, Secure HTTPS. HTTP hanya loopback dengan ALLOW_HTTP_LOCAL=true dan tetap login sungguhan.
 - Teks dirender sebagai teks React, tanpa HTML mentah. Secret/sesi tidak dikirim ke browser atau NEXT_PUBLIC_*.
-- `.env`, DB/WAL/SHM, unggahan, backup dan state lokal dilarang di Git/image context.
+- `.env`, dump SQL privat, unggahan, backup dan state lokal dilarang di Git/image context.
 
 ## Verifikasi dan operasi
 
@@ -37,6 +37,7 @@ pnpm db:seed
 pnpm admin:create
 pnpm typecheck
 pnpm lint
+# Isi TEST_MYSQL_PORT dan TEST_MYSQL_USER pada server QA terpisah.
 pnpm test
 pnpm build
 pnpm test:integration
@@ -46,7 +47,7 @@ pnpm test:container
 
 Test integrasi menggunakan database/media sementara dan login/session nyata. Test container menggunakan project/volume QA terpisah. Lakukan QA desktop/mobile bila browser tersedia; laporkan keterbatasan pengujian dengan tepat.
 
-Deploy VPS hanya jika diminta. Jangan mengubah layanan host lain, memasang Nginx/reload host atau menghapus volume otomatis. Update normal tidak menghapus volume. Backup memakai SQLite backup API dan writer lock, bukan menyalin file DB aktif. Rollback image tidak membatalkan migrasi. Jangan mengklaim data aktual dipindahkan tanpa ekspor dan byte media lengkap.
+Deploy VPS hanya jika diminta. Jangan mengubah layanan host lain, memasang Nginx/reload host atau menghapus volume otomatis. Update normal tidak menghapus volume. Backup operator memakai snapshot SQL dan media yang konsisten di bawah writer lock. Rollback image tidak membatalkan migrasi. Jangan mengklaim data aktual dipindahkan tanpa ekspor dan byte media lengkap.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

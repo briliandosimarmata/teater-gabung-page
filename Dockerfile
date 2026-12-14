@@ -1,11 +1,9 @@
-# Same Node ABI, glibc and Debian base in every stage for better-sqlite3.
 FROM node:24-bookworm-slim AS base
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@11.25.0 --activate
 
 FROM base AS deps
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 RUN pnpm install --frozen-lockfile
 
@@ -19,10 +17,6 @@ ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000 DAT
 WORKDIR /app
 RUN groupadd --gid 1001 teater && useradd --uid 1001 --gid teater --no-create-home teater && mkdir -p /data/uploads && chown -R teater:teater /data && chmod 750 /data && chmod 700 /data/uploads
 COPY --from=builder --chown=teater:teater /app/.next/standalone ./
-COPY --from=builder --chown=teater:teater /app/.next/static ./.next/static
-COPY --from=builder --chown=teater:teater /app/public ./public
-COPY --from=builder --chown=teater:teater /app/dist/cli.mjs ./dist/cli.mjs
-COPY --from=builder --chown=teater:teater /app/drizzle ./drizzle
 COPY --chown=teater:teater scripts/entrypoint.sh scripts/healthcheck.mjs ./scripts/
 USER 1001:1001
 EXPOSE 3000

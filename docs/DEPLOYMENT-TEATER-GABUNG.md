@@ -1,5 +1,8 @@
 # Deployment teater-gabung.briliando.dev
 
+Catatan ini mendokumentasikan rilis SQLite pada VPS. Untuk rilis MySQL/MariaDB, lihat [panduan VPS MySQL](DEPLOY-VPS.md) atau [panduan Hostinger](DEPLOY-HOSTINGER.md).
+
+
 Target VPS: Ubuntu 24.04 LTS pada `72.60.77.229`, diakses melalui `ssh root@72.60.77.229`. Deployment ini memakai Docker Compose dan Nginx/Certbot yang sudah terpasang. Source Cloudflare lama tidak digunakan.
 
 **Aktif dan terverifikasi pada 19 Oktober 2026.** Healthcheck container dan HTTPS 200; login akun yang diminta berhasil. Sertifikat Let's Encrypt berlaku sampai 17 Januari 2027 dan simulasi renewal lulus. Aplikasi berjalan sebagai UID/GID 1001:1001 dengan restart policy `unless-stopped`.
